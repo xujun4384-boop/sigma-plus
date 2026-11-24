@@ -137,7 +137,19 @@ npm run desktop:smoke
 | `apps/desktop/dist/` | 构建产物 | `npm run desktop` 会先构建 |
 | `__pycache__/`、`*.pyc` | Python 字节码 | 运行时自动生成 |
 | `mcp/office/assets/kimi_ppt_dsl.pyz` | 约 250MB，超过 GitHub 单文件 100MB 上限 | 从原环境手动复制到同一路径；缺失时 `convert_pptx` 会明确报错 |
+| `market/skills/sy-style-new20/fonts/*.otf`、`*.ttf` | 约 48MB，稳定推送体积过大 | 见下方字体清单，放回 `fonts/` 同名即可；`fonts/fonts.json` 已随仓库提供 |
 | `.env`、`credentials.json` | 凭据 | 在设置 → 模型 / MCP 里重新填 Key |
+
+`sy-style-new20` 缺失字体清单（全部 OFL/开源协议，许可证已随仓库保留）：
+
+| 文件 | 来源 |
+| --- | --- |
+| `NotoSansCJKsc-Regular.otf` / `-Medium.otf` / `-Bold.otf` | Google Noto Sans CJK SC（思源黑体） |
+| `Inter-Regular.otf` / `-Medium.otf` / `-SemiBold.otf` / `-Bold.otf` | Inter |
+| `DejaVuSansMono.ttf` / `-Bold.ttf` | DejaVu Sans Mono |
+| 其余 `fonts.json` 中登记的字体 | 按 `fonts/LICENSES.md` 对应协议获取 |
+
+缺字体时渲染不会报错中断，只在控制台提示「这个字体会被系统字体代替，画面可能不一样」。
 
 补充依赖：
 
