@@ -15,6 +15,3 @@ credentials.json
 
 # 体积过大的第三方资产：新环境需自行获取（见 HANDOFF.md 第 6 节）
 mcp/office/assets/*.pyz
-# sy-style-new20 的 CJK 字体约 48MB，超过稳定推送体积；按 HANDOFF 说明下载
-market/skills/sy-style-new20/fonts/*.otf
-market/skills/sy-style-new20/fonts/*.ttf
