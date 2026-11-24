@@ -156,6 +156,31 @@ test('定时任务：创建、列表、暂停、删除与立即执行', async ()
     assert.match(JSON.stringify(messages), /定时任务/u)
     assert.match(JSON.stringify(messages), /检查部署状态/u)
 
+    // 相对延迟：after 换算成绝对时间，适合“到点回来看看”的长任务。
+    const before = Date.now()
+    const later = await kernel.rpc.invoke('schedule', 'create', {
+      title: '稍后回看',
+      prompt: '回看构建进度',
+      kind: 'after',
+      afterSeconds: 1800,
+      targetKind: 'session',
+      sessionId: created.target.kind === 'session' ? created.target.sessionId : 'x',
+      provider: 'mock',
+      model: 'mock-1',
+    }) as ScheduleTask
+    assert.equal(later.timing.kind, 'at')
+    const delay = Date.parse(later.nextRun ?? '') - before
+    assert.ok(delay >= 1_790_000 && delay <= 1_810_000, `delay=${delay}`)
+    await kernel.rpc.invoke('schedule', 'edit', { id: later.id, action: 'delete' })
+
+    // 非法延迟必须被拒绝。
+    await assert.rejects(
+      () => kernel.rpc.invoke('schedule', 'create', {
+        title: '非法延迟', prompt: 'x', kind: 'after', afterSeconds: 0,
+      }),
+      /after_seconds/u,
+    )
+
     // 模型路由不存在时，投递必须标记失败，不能显示“执行成功”。
     const broken = await kernel.rpc.invoke('schedule', 'create', {
       title: '错误模型',

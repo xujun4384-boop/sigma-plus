@@ -49,6 +49,22 @@
       ]
     },
     {
+      "id": "schedule",
+      "name": "定时任务",
+      "version": "0.1.0",
+      "kind": "skill",
+      "description": "让模型自己安排时间：长任务不必守着，估算时间后创建定时任务并结束本轮，到点回到同一会话结合上下文继续检查",
+      "components": [
+        {
+          "type": "skill",
+          "id": "schedule",
+          "source": {
+            "dir": "skills/schedule"
+          }
+        }
+      ]
+    },
+    {
       "id": "gmail",
       "name": "Gmail 邮箱",
       "version": "0.1.0",

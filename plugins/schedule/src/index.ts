@@ -57,6 +57,8 @@ interface CreateInput {
   targetKind?: unknown
   sessionId?: unknown
   cwd?: unknown
+  /** kind=after 时的相对延迟秒数。 */
+  afterSeconds?: unknown
   /** 创建时的模型选择；后台执行沿用它，避免退到默认适配器。 */
   provider?: unknown
   model?: unknown
@@ -151,10 +153,19 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
     throw new Error(`未知的目标类型: ${kind}`)
   }
 
-  function timingFrom(input: CreateInput): TimingInput {
+  function timingFrom(input: CreateInput, now = new Date()): TimingInput {
     switch (input.kind) {
       case 'at':
         return { kind: 'at', at: String(input.at ?? '') }
+      case 'after': {
+        // 相对延迟对模型更友好：不需要知道当前绝对时间。
+        const seconds = Math.trunc(Number(input.afterSeconds))
+        if (!Number.isFinite(seconds) || seconds <= 0) {
+          throw new Error('after_seconds 必须是正整数')
+        }
+        if (seconds > 366 * 24 * 3600) throw new Error('after_seconds 最多一年')
+        return { kind: 'at', at: new Date(now.getTime() + seconds * 1000).toISOString() }
+      }
       case 'every':
         return { kind: 'every', everySeconds: Number(input.everySeconds) }
       case 'daily':
@@ -168,7 +179,7 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
       case 'cron':
         return { kind: 'cron', expression: String(input.expression ?? '') }
       default:
-        throw new Error('kind 必须是 at / every / daily / weekly / cron')
+        throw new Error('kind 必须是 at / after / every / daily / weekly / cron')
     }
   }
 
@@ -179,7 +190,7 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
   ): Promise<ScheduleTask> {
     const title = normalizeTitle(input.title)
     const prompt = normalizePrompt(input.prompt)
-    const timing = normalizeTiming(timingFrom(input), now)
+    const timing = normalizeTiming(timingFrom(input, now), now)
     const target = normalizeTarget(input, fallback)
     const next = nextOccurrence(timing, now)
     if (!next) throw new Error('这条规则没有未来发生时点')
@@ -223,7 +234,7 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
     if (input.title !== undefined) task.title = normalizeTitle(input.title)
     if (input.prompt !== undefined) task.prompt = normalizePrompt(input.prompt)
     if (input.kind !== undefined) {
-      const timing = normalizeTiming(timingFrom(input), now)
+      const timing = normalizeTiming(timingFrom(input, now), now)
       task.timing = timing
       if (task.status === 'active') {
         const next = nextOccurrence(timing, now)
@@ -504,13 +515,17 @@ function optionalRoute(input: CreateInput): { provider?: string; model?: string;
 /** 时间规则的模型参数；`kind` 在创建时必填，编辑时可选。 */
 const KIND_FIELD: ToolParameter = {
   type: 'string',
-  enum: ['at', 'every', 'daily', 'weekly', 'cron'],
-  description: '时间规则：at 一次性、every 固定间隔、daily 每天、weekly 每周、cron 五段表达式',
+  enum: ['at', 'after', 'every', 'daily', 'weekly', 'cron'],
+  description: '时间规则：at 绝对时间、after 相对延迟、every 固定间隔、daily 每天、weekly 每周、cron 五段表达式',
 }
 
 const TIMING_FIELDS: Record<string, ToolParameter> = {
   kind: KIND_FIELD,
   at: { type: 'string', description: 'kind=at 时必填：ISO 时间，必须晚于当前时间' },
+  after_seconds: {
+    type: 'integer',
+    description: 'kind=after 时必填：从现在起延迟多少秒执行，适合"半小时后回来看看"这类场景',
+  },
   every_seconds: { type: 'integer', description: `kind=every 时必填：间隔秒数，至少 ${MIN_EVERY_SECONDS}` },
   time: { type: 'string', description: 'kind=daily/weekly 时必填：本地时间 HH:mm 或 HH:mm:ss' },
   weekdays: {
@@ -612,6 +627,7 @@ function asCreateInput(args: Record<string, unknown>): CreateInput {
     prompt: args.prompt,
     kind: args.kind,
     at: args.at,
+    afterSeconds: args.after_seconds,
     everySeconds: args.every_seconds,
     time: args.time,
     weekdays: args.weekdays,
