@@ -1,0 +1,17 @@
+node_modules/
+.sigma-plus/
+dist/
+*.log
+.DS_Store
+__pycache__/
+*.pyc
+
+# 运行期产物与本地凭据
+credentials.json
+.env
+.env.*
+*.tmp
+*.spill
+
+# 体积过大的第三方资产：新环境需自行获取（见 HANDOFF.md）
+mcp/office/assets/*.pyz

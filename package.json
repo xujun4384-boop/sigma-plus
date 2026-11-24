@@ -1,0 +1,41 @@
+{
+  "name": "sigma-plus",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Sigma Plus: a plugin-first agent runtime with a thin kernel",
+  "workspaces": [
+    "packages/*",
+    "plugins/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "demo": "node --import tsx packages/cli/src/index.ts",
+    "test": "node --import tsx --test packages/core/tests/*.test.ts packages/agent-loop/tests/*.test.ts packages/ui/tests/*.test.ts packages/ui-bundler/tests/*.test.ts packages/ui-dev-server/tests/*.test.ts apps/desktop/tests/*.test.ts plugins/mcp-client/tests/*.test.ts plugins/mcp-catalog/tests/*.test.ts plugins/python-bridge/tests/*.test.ts plugins/llm-openai/tests/*.test.ts plugins/llm-anthropic/tests/*.test.ts plugins/context-budget/tests/*.test.ts plugins/tool-fs/tests/*.test.ts plugins/skill-filesystem/tests/*.test.ts plugins/tool-skill/tests/*.test.ts plugins/tool-shell/tests/*.test.ts plugins/shell-guard/tests/*.test.ts plugins/sandbox-windows-acl/tests/*.test.ts plugins/schedule/tests/*.test.ts plugins/terminal/tests/*.test.ts plugins/tool-todo/tests/*.test.ts plugins/tool-ask-user/tests/*.test.ts plugins/plugin-market/tests/*.test.ts plugins/context-compaction/tests/*.test.ts plugins/tool-subagent/tests/*.test.ts plugins/voice-input/tests/*.test.ts plugins/project-memory/tests/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "plugins": "node --import tsx packages/cli/src/index.ts --list-tools",
+    "pack:plugin": "node --import tsx scripts/pack-plugin.ts",
+    "import:skill": "node --import tsx scripts/import-skill.ts",
+    "ui": "node --import tsx packages/ui-dev-server/src/index.ts",
+    "desktop": "npm --workspace @sigma-plus/desktop run start",
+    "desktop:smoke": "npm --workspace @sigma-plus/desktop run smoke"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "diff": "^8.0.3",
+    "imapflow": "^2.12.2",
+    "koffi": "3.1.1",
+    "libmime": "^5.6.5",
+    "mailparser": "^3.15.0",
+    "nodemailer": "^10.6.1",
+    "ws": "^8.23.0"
+  }
+}

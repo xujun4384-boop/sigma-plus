@@ -1,0 +1,1644 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "id": "voice-input",
+      "name": "语音输入",
+      "version": "0.2.0",
+      "kind": "plugin",
+      "trusted": true,
+      "description": "聊天输入区的语音输入按钮：本地中文流式模型（sherpa-onnx），首次使用自动下载约 70MB 模型，之后完全离线",
+      "components": [
+        {
+          "type": "plugin",
+          "id": "voice-input",
+          "source": {
+            "dir": "../plugins/voice-input"
+          }
+        },
+        {
+          "type": "plugin",
+          "id": "voice-local",
+          "source": {
+            "dir": "../plugins/voice-local"
+          }
+        },
+        {
+          "type": "plugin",
+          "id": "ui-voice-input",
+          "source": {
+            "dir": "../plugins/ui-voice-input"
+          }
+        }
+      ]
+    },
+    {
+      "id": "deep-research",
+      "name": "深度调研",
+      "version": "0.1.0",
+      "kind": "skill",
+      "description": "多维度并行深度调研：拆解至少 6 个维度，子代理并行搜索，交叉验证后生成结构化报告",
+      "components": [
+        {
+          "type": "skill",
+          "id": "deep-research",
+          "source": {
+            "dir": "skills/deep-research"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gmail",
+      "name": "Gmail 邮箱",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "Gmail 收发：SMTP 发信、IMAP 读取/搜索/附件/标签管理，支持 X-GM-RAW",
+      "permissions": [
+        "network:smtp",
+        "network:imap"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "gmail",
+          "config": {
+            "id": "gmail",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/email/index.mjs"
+            ],
+            "env": {
+              "MAIL_PROVIDER": "gmail",
+              "GMAIL_ADDRESS": "${credential:GMAIL_ADDRESS?}",
+              "GMAIL_AUTH_CODE": "${credential:GMAIL_AUTH_CODE?}",
+              "GMAIL_SMTP_HOST": "${credential:GMAIL_SMTP_HOST?}",
+              "GMAIL_SMTP_PORT": "${credential:GMAIL_SMTP_PORT?}",
+              "GMAIL_IMAP_HOST": "${credential:GMAIL_IMAP_HOST?}",
+              "GMAIL_IMAP_PORT": "${credential:GMAIL_IMAP_PORT?}",
+              "GMAIL_PROXY_URL": "${credential:GMAIL_PROXY_URL?}",
+              "GMAIL_PROXY_COMMAND": "${credential:GMAIL_PROXY_COMMAND?}",
+              "GMAIL_PROXY_ARGS": "${credential:GMAIL_PROXY_ARGS?}",
+              "GMAIL_PROXY_START_TIMEOUT_MS": "${credential:GMAIL_PROXY_START_TIMEOUT_MS?}",
+              "GMAIL_PROXY_STOP_COMMAND": "${credential:GMAIL_PROXY_STOP_COMMAND?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "GMAIL_ADDRESS",
+                "label": "Gmail 地址",
+                "type": "text",
+                "placeholder": "name@gmail.com",
+                "help": "完整 Gmail 地址"
+              },
+              {
+                "credential": "GMAIL_AUTH_CODE",
+                "label": "应用专用密码",
+                "type": "text",
+                "help": "Google 账号 → 安全性 → 两步验证 → 应用专用密码，16 位，不是登录密码"
+              },
+              {
+                "credential": "GMAIL_SMTP_HOST",
+                "label": "SMTP 服务器",
+                "type": "text",
+                "placeholder": "smtp.gmail.com"
+              },
+              {
+                "credential": "GMAIL_SMTP_PORT",
+                "label": "SMTP 端口",
+                "type": "text",
+                "placeholder": "465"
+              },
+              {
+                "credential": "GMAIL_IMAP_HOST",
+                "label": "IMAP 服务器",
+                "type": "text",
+                "placeholder": "imap.gmail.com"
+              },
+              {
+                "credential": "GMAIL_IMAP_PORT",
+                "label": "IMAP 端口",
+                "type": "text",
+                "placeholder": "993"
+              },
+              {
+                "credential": "GMAIL_PROXY_URL",
+                "label": "代理地址",
+                "type": "text",
+                "placeholder": "http://127.0.0.1:12450",
+                "help": "国内访问 Gmail 需要代理。支持 http:// 或 socks5:// 地址；留空表示不使用代理"
+              },
+              {
+                "credential": "GMAIL_PROXY_COMMAND",
+                "label": "代理启动命令",
+                "type": "text",
+                "placeholder": "C:\\Program Files\\SakuraCat\\com.sakuracat.app.exe",
+                "help": "代理客户端可执行文件路径。工具会在需要时自动启动，任务结束后关闭；留空则要求代理一直运行"
+              },
+              {
+                "credential": "GMAIL_PROXY_ARGS",
+                "label": "代理启动参数",
+                "type": "text",
+                "placeholder": "",
+                "help": "可选，传给启动命令的参数，按空格分隔"
+              },
+              {
+                "credential": "GMAIL_PROXY_START_TIMEOUT_MS",
+                "label": "代理就绪超时（毫秒）",
+                "type": "text",
+                "placeholder": "30000",
+                "help": "启动后等待代理端口就绪的最长时间，默认 30000"
+              },
+              {
+                "credential": "GMAIL_PROXY_STOP_COMMAND",
+                "label": "代理关闭命令",
+                "type": "text",
+                "placeholder": "",
+                "help": "可选，任务结束后关闭代理前执行的命令；留空则直接结束本次启动的进程"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "gmail",
+          "source": {
+            "dir": "skills/gmail"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mail-163",
+      "name": "163 邮箱",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "163 邮箱收发：SMTP 发信、IMAP 读取/搜索/附件/文件夹管理",
+      "permissions": [
+        "network:smtp",
+        "network:imap"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "mail-163",
+          "config": {
+            "id": "mail-163",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/email/index.mjs"
+            ],
+            "env": {
+              "MAIL_PROVIDER": "mail163",
+              "MAIL163_ADDRESS": "${credential:MAIL163_ADDRESS?}",
+              "MAIL163_AUTH_CODE": "${credential:MAIL163_AUTH_CODE?}",
+              "MAIL163_SMTP_HOST": "${credential:MAIL163_SMTP_HOST?}",
+              "MAIL163_SMTP_PORT": "${credential:MAIL163_SMTP_PORT?}",
+              "MAIL163_IMAP_HOST": "${credential:MAIL163_IMAP_HOST?}",
+              "MAIL163_IMAP_PORT": "${credential:MAIL163_IMAP_PORT?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "MAIL163_ADDRESS",
+                "label": "163 邮箱地址",
+                "type": "text",
+                "placeholder": "name@163.com",
+                "help": "完整 163 邮箱地址"
+              },
+              {
+                "credential": "MAIL163_AUTH_CODE",
+                "label": "客户端授权码",
+                "type": "text",
+                "help": "网页版邮箱 → 设置 → POP3/SMTP/IMAP → 开启服务后获取；不是登录密码"
+              },
+              {
+                "credential": "MAIL163_SMTP_HOST",
+                "label": "SMTP 服务器",
+                "type": "text",
+                "placeholder": "smtp.163.com"
+              },
+              {
+                "credential": "MAIL163_SMTP_PORT",
+                "label": "SMTP 端口",
+                "type": "text",
+                "placeholder": "465"
+              },
+              {
+                "credential": "MAIL163_IMAP_HOST",
+                "label": "IMAP 服务器",
+                "type": "text",
+                "placeholder": "imap.163.com"
+              },
+              {
+                "credential": "MAIL163_IMAP_PORT",
+                "label": "IMAP 端口",
+                "type": "text",
+                "placeholder": "993"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "mail-163",
+          "source": {
+            "dir": "skills/mail-163"
+          }
+        }
+      ]
+    },
+    {
+      "id": "wecom-email",
+      "name": "企业微信邮箱",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "企业微信邮箱（腾讯企业邮箱）收发与客户端配置建议，支持信创服务器",
+      "permissions": [
+        "network:smtp",
+        "network:imap"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "wecom-email",
+          "config": {
+            "id": "wecom-email",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/email/index.mjs"
+            ],
+            "env": {
+              "MAIL_PROVIDER": "wecom",
+              "WECOM_EMAIL_ADDRESS": "${credential:WECOM_EMAIL_ADDRESS?}",
+              "WECOM_EMAIL_AUTH_CODE": "${credential:WECOM_EMAIL_AUTH_CODE?}",
+              "WECOM_EMAIL_SMTP_HOST": "${credential:WECOM_EMAIL_SMTP_HOST?}",
+              "WECOM_EMAIL_SMTP_PORT": "${credential:WECOM_EMAIL_SMTP_PORT?}",
+              "WECOM_EMAIL_IMAP_HOST": "${credential:WECOM_EMAIL_IMAP_HOST?}",
+              "WECOM_EMAIL_IMAP_PORT": "${credential:WECOM_EMAIL_IMAP_PORT?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "WECOM_EMAIL_ADDRESS",
+                "label": "企业邮箱地址",
+                "type": "text",
+                "placeholder": "name@company.com",
+                "help": "完整企业邮箱地址"
+              },
+              {
+                "credential": "WECOM_EMAIL_AUTH_CODE",
+                "label": "密码 / 客户端授权码",
+                "type": "text",
+                "help": "普通登录用邮箱密码；开启安全登录时使用网页版企业邮箱 → 设置 → 邮箱绑定 → 生成的客户端专用密码"
+              },
+              {
+                "credential": "WECOM_EMAIL_SMTP_HOST",
+                "label": "SMTP 服务器",
+                "type": "text",
+                "placeholder": "smtp.exmail.qq.com",
+                "help": "信创环境填 xcsmtp.exmail.qq.com"
+              },
+              {
+                "credential": "WECOM_EMAIL_SMTP_PORT",
+                "label": "SMTP 端口",
+                "type": "text",
+                "placeholder": "465"
+              },
+              {
+                "credential": "WECOM_EMAIL_IMAP_HOST",
+                "label": "IMAP 服务器",
+                "type": "text",
+                "placeholder": "imap.exmail.qq.com",
+                "help": "信创环境填 xcimap.exmail.qq.com"
+              },
+              {
+                "credential": "WECOM_EMAIL_IMAP_PORT",
+                "label": "IMAP 端口",
+                "type": "text",
+                "placeholder": "993"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "wecom-email",
+          "source": {
+            "dir": "skills/wecom-email"
+          }
+        }
+      ]
+    },
+    {
+      "id": "docx-upstream",
+      "name": "DOCX（上游）",
+      "version": "0.1.0",
+      "kind": "skill",
+      "description": "Anthropic 官方 DOCX 技能：OOXML 修订、批注、模板与精确格式保留",
+      "components": [
+        {
+          "type": "skill",
+          "id": "docx-upstream",
+          "source": {
+            "dir": "skills/docx-upstream"
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-search",
+      "name": "图片搜索",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "按关键词搜索互联网图片（火山引擎豆包搜索），返回来源、尺寸、清晰度、水印，并附带预览图",
+      "permissions": [
+        "network:open.feedcoopapi.com"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "image-search",
+          "config": {
+            "id": "image-search",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/image-search/index.mjs"
+            ],
+            "env": {
+              "IMAGE_SEARCH_PROVIDER": "volcengine",
+              "VOLCENGINE_SEARCH_API_KEY": "${credential:VOLCENGINE_SEARCH_API_KEY?}"
+            }
+          }
+        },
+        {
+          "type": "skill",
+          "id": "image-search",
+          "source": {
+            "dir": "skills/image-search"
+          }
+        }
+      ]
+    },
+    {
+      "id": "network-bridge",
+      "name": "浏览器控制",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "操控用户真实浏览器（NetworkBridge 扩展）：网页操作、DOM 快照、点击/填表、截图与标签页管理",
+      "permissions": [
+        "network:127.0.0.1"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "network-bridge",
+          "config": {
+            "id": "network-bridge",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/network-bridge/index.mjs"
+            ],
+            "env": {
+              "NETWORK_BRIDGE_PORT": "8765",
+              "NETWORK_BRIDGE_TIMEOUT_MS": "60000"
+            }
+          }
+        },
+        {
+          "type": "skill",
+          "id": "network-bridge",
+          "source": {
+            "dir": "skills/network-bridge"
+          }
+        }
+      ]
+    },
+    {
+      "id": "client-memory",
+      "name": "客户记忆",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "连接本机 client_memory 记忆目录，按需读取用户画像、经历、偏好、关系与目标等 Markdown 记忆",
+      "permissions": [
+        "filesystem:read"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "client-memory",
+          "config": {
+            "id": "client-memory",
+            "transport": "stdio",
+            "toolPrefix": "client_memory",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/client-memory/index.mjs"
+            ],
+            "env": {
+              "CLIENT_MEMORY_DIR": "${projectRoot}/../client_memory"
+            }
+          }
+        },
+        {
+          "type": "plugin",
+          "id": "client-memory-prompt",
+          "source": {
+            "dir": "../plugins/client-memory-prompt"
+          }
+        },
+        {
+          "type": "skill",
+          "id": "client-memory",
+          "source": {
+            "dir": "skills/client-memory"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fengniao",
+      "name": "风鸟企业查询",
+      "version": "0.1.0",
+      "description": "企业工商、股东、高管、对外投资、变更与风险记录查询（风鸟 Riskbird）",
+      "kind": "mcp",
+      "permissions": [
+        "network:m.riskbird.com"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "fengniao",
+          "config": {
+            "id": "fengniao",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/fengniao/index.mjs"
+            ],
+            "env": {
+              "FENGNIAO_API_KEY": "${credential:FENGNIAO_API_KEY}"
+            }
+          }
+        },
+        {
+          "type": "skill",
+          "id": "fengniao",
+          "source": {
+            "dir": "skills/fengniao"
+          }
+        }
+      ]
+    },
+    {
+      "id": "find-skills",
+      "name": "find-skills",
+      "version": "0.1.0",
+      "kind": "skill",
+      "description": "Helps users discover and install agent skills when they ask questions like \"how do I do X\", \"find a skill for X\", \"is there a skill that can...\", or express interest in extending capabilities. This skill should be used when the user is looking for functionality that might exist as an installable skill.",
+      "components": [
+        {
+          "type": "skill",
+          "id": "find-skills",
+          "source": {
+            "dir": "skills/find-skills"
+          }
+        }
+      ]
+    },
+    {
+      "id": "moviepy",
+      "name": "moviepy",
+      "version": "0.1.0",
+      "kind": "skill",
+      "description": "Python video composition with moviepy 2.x — overlaying deterministic text on AI-generated video (LTX-2, SadTalker), compositing clips, single-file build.py video projects. Use when adding labels/captions/lower-thirds to LTX-2 or SadTalker outputs, building short ad-style spots in pure Python without Remotion, or doing programmatic video composition. Triggers include text overlay on video, label LTX-2 clip, caption SadTalker output, lower third, build.py video, moviepy, Python video composition, sub-30s ad spot.",
+      "components": [
+        {
+          "type": "skill",
+          "id": "moviepy",
+          "source": {
+            "dir": "skills/moviepy"
+          }
+        }
+      ]
+    },
+    {
+      "id": "office",
+      "name": "Office 文档",
+      "version": "0.1.0",
+      "description": "Word / Excel / PDF / PPT 的读取、创建与编辑；PPT 走 PPTD 转换",
+      "kind": "mcp",
+      "components": [
+        {
+          "type": "mcp",
+          "id": "office",
+          "config": {
+            "id": "office",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "command": "python",
+            "args": [
+              "${projectRoot}/mcp/office/server.py"
+            ],
+            "env": {
+              "PYTHONDONTWRITEBYTECODE": "1",
+              "PYTHONUTF8": "1",
+              "PYTHONIOENCODING": "utf-8"
+            }
+          }
+        },
+        {
+          "type": "skill",
+          "id": "office-docx",
+          "source": {
+            "dir": "skills/office-docx"
+          }
+        },
+        {
+          "type": "skill",
+          "id": "office-xlsx",
+          "source": {
+            "dir": "skills/office-xlsx"
+          }
+        },
+        {
+          "type": "skill",
+          "id": "office-pdf",
+          "source": {
+            "dir": "skills/office-pdf"
+          }
+        },
+        {
+          "type": "skill",
+          "id": "office-pptx",
+          "source": {
+            "dir": "skills/office-pptx"
+          }
+        }
+      ]
+    },
+    {
+      "id": "pdf-upstream",
+      "name": "PDF（上游）",
+      "version": "0.1.0",
+      "kind": "skill",
+      "description": "Anthropic 官方 PDF 技能：表单填写、拆分合并、渲染与文本提取",
+      "components": [
+        {
+          "type": "skill",
+          "id": "pdf-upstream",
+          "source": {
+            "dir": "skills/pdf-upstream"
+          }
+        }
+      ]
+    },
+    {
+      "id": "pptx-upstream",
+      "name": "PPTX（上游）",
+      "version": "0.1.0",
+      "kind": "skill",
+      "description": "Anthropic 官方 PPTX 技能：HTML/模板生成、缩略图与 OOXML 编辑",
+      "components": [
+        {
+          "type": "skill",
+          "id": "pptx-upstream",
+          "source": {
+            "dir": "skills/pptx-upstream"
+          }
+        }
+      ]
+    },
+    {
+      "id": "kimi-search",
+      "name": "Kimi 搜索",
+      "version": "0.1.0",
+      "description": "Kimi Search 联网搜索；独立的 MCP server 与技能，可单独启停、单独卸载",
+      "kind": "mcp",
+      "components": [
+        {
+          "type": "mcp",
+          "id": "kimi-search",
+          "config": {
+            "id": "kimi-search",
+            "transport": "stdio",
+            "toolPrefix": "kimi",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/web-search/index.mjs"
+            ],
+            "env": {
+              "KIMI_API_KEY": "${credential:KIMI_API_KEY?}",
+              "WEB_SEARCH_PROVIDER": "kimi",
+              "WEB_SEARCH_STRICT_PROVIDER": "1"
+            }
+          }
+        },
+        {
+          "type": "skill",
+          "id": "kimi-search",
+          "source": {
+            "dir": "skills/kimi-search"
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepseek-search",
+      "name": "DeepSeek 搜索",
+      "version": "0.1.0",
+      "description": "DeepSeek Search 联网搜索；支持 site:/after: 等语法，独立 MCP server 与技能",
+      "kind": "mcp",
+      "components": [
+        {
+          "type": "mcp",
+          "id": "deepseek-search",
+          "config": {
+            "id": "deepseek-search",
+            "transport": "stdio",
+            "toolPrefix": "deepseek",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/web-search/index.mjs"
+            ],
+            "env": {
+              "DEEPSEEK_API_KEY": "${credential:DEEPSEEK_API_KEY?}",
+              "WEB_SEARCH_PROVIDER": "deepseek",
+              "WEB_SEARCH_STRICT_PROVIDER": "1"
+            }
+          }
+        },
+        {
+          "type": "skill",
+          "id": "deepseek-search",
+          "source": {
+            "dir": "skills/deepseek-search"
+          }
+        }
+      ]
+    },
+    {
+      "id": "doubao-tts",
+      "name": "豆包语音合成",
+      "version": "0.1.0",
+      "description": "豆包 TTS（火山引擎 openspeech）：文本 → 旁白 mp3 + 字级时间戳，适合做视频配音与逐字字幕对齐",
+      "kind": "mcp",
+      "permissions": [
+        "network:openspeech.bytedance.com"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "doubao-tts",
+          "config": {
+            "id": "doubao-tts",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/doubao-tts/index.mjs"
+            ],
+            "env": {
+              "DOUBAO_TTS_API_KEY": "${credential:DOUBAO_TTS_API_KEY?}",
+              "DOUBAO_TTS_DEFAULT_SPEAKER": "${credential:DOUBAO_TTS_DEFAULT_SPEAKER?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "DOUBAO_TTS_DEFAULT_SPEAKER",
+                "label": "默认音色（speaker）",
+                "type": "select",
+                "allowCustom": true,
+                "customPlaceholder": "粘贴自定义音色 ID，例如 zh_male_xxx_bigtts",
+                "options": [
+                  {
+                    "value": "zh_male_guanggaojieshuo_uranus_bigtts",
+                    "label": "广告解说 2.0"
+                  },
+                  {
+                    "value": "zh_female_mizai_uranus_bigtts",
+                    "label": "黑猫侦探社咪仔 2.0"
+                  },
+                  {
+                    "value": "zh_male_dayi_uranus_bigtts",
+                    "label": "大壹 2.0"
+                  },
+                  {
+                    "value": "zh_male_m191_uranus_bigtts",
+                    "label": "M191 男声 2.0"
+                  },
+                  {
+                    "value": "zh_female_tuanzi_uranus_bigtts",
+                    "label": "团子 2.0"
+                  },
+                  {
+                    "value": "zh_male_cixingjieshuonan_uranus_bigtts",
+                    "label": "磁性解说男 2.0"
+                  },
+                  {
+                    "value": "zh_male_yizhipiannan_uranus_bigtts",
+                    "label": "气质片男 2.0"
+                  },
+                  {
+                    "value": "zh_male_guozhoudege_moon_bigtts",
+                    "label": "广州德哥（1.0）"
+                  },
+                  {
+                    "value": "zh_male_jingqiangkanye_moon_bigtts",
+                    "label": "京腔侃爷（1.0）"
+                  }
+                ],
+                "help": "保存后调用 doubao_tts_synthesize 不传 speaker 时使用此默认音色"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "doubao-tts",
+          "source": {
+            "dir": "skills/doubao-tts"
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepseek-tts",
+      "name": "DeepSeek 语音合成",
+      "version": "0.1.0",
+      "description": "DeepSeek TTS：文本 → wav/pcm 音频，自动识别中英日韩等多种语言。仅 stella/tide 两个音色，不支持字级时间戳",
+      "kind": "mcp",
+      "permissions": [
+        "network:api.deepseek.com"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "deepseek-tts",
+          "config": {
+            "id": "deepseek-tts",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/deepseek-tts/index.mjs"
+            ],
+            "env": {
+              "DEEPSEEK_TTS_API_KEY": "${credential:DEEPSEEK_TTS_API_KEY?}",
+              "DEEPSEEK_TTS_DEFAULT_VOICE": "${credential:DEEPSEEK_TTS_DEFAULT_VOICE?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "DEEPSEEK_TTS_DEFAULT_VOICE",
+                "label": "默认音色（voice_id）",
+                "type": "select",
+                "allowCustom": false,
+                "options": [
+                  {
+                    "value": "stella",
+                    "label": "Stella（女声，默认）"
+                  },
+                  {
+                    "value": "tide",
+                    "label": "Tide（男声）"
+                  }
+                ],
+                "help": "保存后调用 deepseek_tts_synthesize 不传 voice_id 时使用此默认音色"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "deepseek-tts",
+          "source": {
+            "dir": "skills/deepseek-tts"
+          }
+        }
+      ]
+    },
+    {
+      "id": "minimax-tts",
+      "name": "MiniMax 语音合成",
+      "version": "0.1.0",
+      "description": "MiniMax T2A v2：文本 → mp3/wav/flac + 字级时间戳，支持语速/音量/音高调节与中英日韩等多语言",
+      "kind": "mcp",
+      "permissions": [
+        "network:api.minimax.io",
+        "network:api.minimaxi.com"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "minimax-tts",
+          "config": {
+            "id": "minimax-tts",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/minimax-tts/index.mjs"
+            ],
+            "env": {
+              "MINIMAX_TTS_API_KEY": "${credential:MINIMAX_TTS_API_KEY?}",
+              "MINIMAX_TTS_DEFAULT_VOICE": "${credential:MINIMAX_TTS_DEFAULT_VOICE?}",
+              "MINIMAX_TTS_DEFAULT_MODEL": "${credential:MINIMAX_TTS_DEFAULT_MODEL?}",
+              "MINIMAX_TTS_ENDPOINT": "${credential:MINIMAX_TTS_ENDPOINT?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "MINIMAX_TTS_ENDPOINT",
+                "label": "服务端点",
+                "type": "select",
+                "allowCustom": false,
+                "options": [
+                  {
+                    "value": "https://api.minimaxi.com",
+                    "label": "国内版（minimaxi.com，sk-cp- 开头的 key）"
+                  },
+                  {
+                    "value": "https://api.minimax.io",
+                    "label": "国际版（minimax.io）"
+                  }
+                ],
+                "help": "选择与你的 API Key 所属区域一致的端点；不选默认走国内版"
+              },
+              {
+                "credential": "MINIMAX_TTS_DEFAULT_VOICE",
+                "label": "默认音色（voice_id）",
+                "type": "select",
+                "allowCustom": true,
+                "customPlaceholder": "粘贴自定义或复刻音色 ID",
+                "options": [
+                  {
+                    "value": "Chinese (Mandarin)_News_Anchor",
+                    "label": "新闻播报（中，默认）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Reliable_Executive",
+                    "label": "稳重高管（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Mature_Woman",
+                    "label": "成熟女性（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Unrestrained_Young_Man",
+                    "label": "不羁青年（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Kind-hearted_Antie",
+                    "label": "热心大姨（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Gentleman",
+                    "label": "绅士（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Warm_Bestie",
+                    "label": "暖心闺蜜（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Sweet_Lady",
+                    "label": "甜美淑女（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Southern_Young_Man",
+                    "label": "南方青年（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Radio_Host",
+                    "label": "电台主持（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Lyrical_Voice",
+                    "label": "抒情嗓音（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Gentle_Youth",
+                    "label": "温润少年（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Warm_Girl",
+                    "label": "温暖少女（中）"
+                  },
+                  {
+                    "value": "Chinese (Mandarin)_Male_Announcer",
+                    "label": "男播音员（中）"
+                  },
+                  {
+                    "value": "English_expressive_narrator",
+                    "label": "叙事旁白（英）"
+                  },
+                  {
+                    "value": "English_radiant_girl",
+                    "label": "阳光少女（英）"
+                  },
+                  {
+                    "value": "English_magnetic_voiced_man",
+                    "label": "磁性男声（英）"
+                  },
+                  {
+                    "value": "English_compelling_lady1",
+                    "label": "魅力女性（英）"
+                  },
+                  {
+                    "value": "English_Trustworth_Man",
+                    "label": "值得信赖男声（英）"
+                  },
+                  {
+                    "value": "English_CalmWoman",
+                    "label": "冷静女声（英）"
+                  },
+                  {
+                    "value": "English_Graceful_Lady",
+                    "label": "优雅女士（英）"
+                  },
+                  {
+                    "value": "English_Whispering_girl",
+                    "label": "低语少女（英）"
+                  }
+                ],
+                "help": "保存后调用 minimax_tts_synthesize 不传 voice_id 时使用此默认音色"
+              },
+              {
+                "credential": "MINIMAX_TTS_DEFAULT_MODEL",
+                "label": "默认模型版本",
+                "type": "select",
+                "allowCustom": false,
+                "options": [
+                  {
+                    "value": "speech-2.8-hd",
+                    "label": "speech-2.8-hd（高质量，默认）"
+                  },
+                  {
+                    "value": "speech-2.8-turbo",
+                    "label": "speech-2.8-turbo（高速度）"
+                  },
+                  {
+                    "value": "speech-2.6-hd",
+                    "label": "speech-2.6-hd"
+                  },
+                  {
+                    "value": "speech-2.6-turbo",
+                    "label": "speech-2.6-turbo"
+                  },
+                  {
+                    "value": "speech-02-hd",
+                    "label": "speech-02-hd"
+                  },
+                  {
+                    "value": "speech-02-turbo",
+                    "label": "speech-02-turbo"
+                  },
+                  {
+                    "value": "speech-01-hd",
+                    "label": "speech-01-hd"
+                  },
+                  {
+                    "value": "speech-01-turbo",
+                    "label": "speech-01-turbo"
+                  }
+                ],
+                "help": "选择语音合成模型版本；高质量档更慢但音质更好"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "minimax-tts",
+          "source": {
+            "dir": "skills/minimax-tts"
+          }
+        }
+      ]
+    },
+    {
+      "id": "doubao-image",
+      "name": "豆包生图",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "豆包 Seedream 生图（火山引擎 Ark）：文生图、图生图、多图融合，支持 1K/2K/4K 与自定义尺寸",
+      "permissions": [
+        "network:ark.cn-beijing.volces.com"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "doubao-image",
+          "config": {
+            "id": "doubao-image",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "timeoutMs": 300000,
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/doubao-image/index.mjs"
+            ],
+            "env": {
+              "DOUBAO_IMAGE_API_KEY": "${credential:DOUBAO_IMAGE_API_KEY?}",
+              "DOUBAO_IMAGE_MODEL": "${credential:DOUBAO_IMAGE_MODEL?}",
+              "DOUBAO_IMAGE_BASE_URL": "${credential:DOUBAO_IMAGE_BASE_URL?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "DOUBAO_IMAGE_MODEL",
+                "label": "默认模型",
+                "type": "select",
+                "allowCustom": true,
+                "customPlaceholder": "填写账号里已开通的 Seedream 模型 ID",
+                "options": [
+                  {
+                    "value": "doubao-seedream-4-5-251128",
+                    "label": "Seedream 4.5（默认）"
+                  },
+                  {
+                    "value": "doubao-seedream-4-0-250828",
+                    "label": "Seedream 4.0"
+                  },
+                  {
+                    "value": "doubao-seedream-3-0-t2i-250415",
+                    "label": "Seedream 3.0（仅文生图）"
+                  }
+                ],
+                "help": "必须填写账号已开通的模型 ID；图生图建议使用 4.x"
+              },
+              {
+                "credential": "DOUBAO_IMAGE_BASE_URL",
+                "label": "服务端点",
+                "type": "text",
+                "placeholder": "https://ark.cn-beijing.volces.com/api/v3",
+                "help": "一般不用改；使用其它区域时填写对应的 Ark 地址"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "doubao-image",
+          "source": {
+            "dir": "skills/doubao-image"
+          }
+        }
+      ]
+    },
+    {
+      "id": "minimax-image",
+      "name": "MiniMax 生图",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "MiniMax 生图：文生图与单图参考的图生图，按 1:1 / 16:9 / 3:4 等比例输出",
+      "permissions": [
+        "network:api.minimaxi.com",
+        "network:api.minimax.io"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "minimax-image",
+          "config": {
+            "id": "minimax-image",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "timeoutMs": 300000,
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/minimax-image/index.mjs"
+            ],
+            "env": {
+              "MINIMAX_IMAGE_API_KEY": "${credential:MINIMAX_IMAGE_API_KEY?}",
+              "MINIMAX_IMAGE_MODEL": "${credential:MINIMAX_IMAGE_MODEL?}",
+              "MINIMAX_IMAGE_BASE_URL": "${credential:MINIMAX_IMAGE_BASE_URL?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "MINIMAX_IMAGE_MODEL",
+                "label": "默认模型",
+                "type": "select",
+                "allowCustom": true,
+                "customPlaceholder": "填写账号里已开通的生图模型 ID",
+                "options": [
+                  {
+                    "value": "image-01",
+                    "label": "image-01（默认）"
+                  }
+                ],
+                "help": "不填时使用 image-01"
+              },
+              {
+                "credential": "MINIMAX_IMAGE_BASE_URL",
+                "label": "服务端点",
+                "type": "select",
+                "allowCustom": false,
+                "options": [
+                  {
+                    "value": "https://api.minimaxi.com/v1",
+                    "label": "国内版（minimaxi.com，默认）"
+                  },
+                  {
+                    "value": "https://api.minimax.io/v1",
+                    "label": "国际版（minimax.io）"
+                  }
+                ],
+                "help": "选择与你的 API Key 所属区域一致的端点"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "minimax-image",
+          "source": {
+            "dir": "skills/minimax-image"
+          }
+        }
+      ]
+    },
+    {
+      "id": "doubao-video",
+      "name": "豆包视频",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "豆包 Seedance 影视级视频：文生视频、首尾帧、多模态参考（图/视频/音频），异步任务并下载成片",
+      "permissions": [
+        "network:ark.cn-beijing.volces.com"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "doubao-video",
+          "config": {
+            "id": "doubao-video",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "timeoutMs": 1800000,
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/doubao-video/index.mjs"
+            ],
+            "env": {
+              "DOUBAO_VIDEO_API_KEY": "${credential:DOUBAO_VIDEO_API_KEY?}",
+              "DOUBAO_VIDEO_MODEL": "${credential:DOUBAO_VIDEO_MODEL?}",
+              "DOUBAO_VIDEO_BASE_URL": "${credential:DOUBAO_VIDEO_BASE_URL?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "DOUBAO_VIDEO_MODEL",
+                "label": "默认模型",
+                "type": "select",
+                "allowCustom": true,
+                "customPlaceholder": "填写账号已开通的 Seedance 模型 ID 或 Endpoint ID",
+                "options": [
+                  {
+                    "value": "doubao-seedance-2-0-fast-260128",
+                    "label": "Seedance 2.0 fast（默认）"
+                  },
+                  {
+                    "value": "doubao-seedance-2-5-260628",
+                    "label": "Seedance 2.5（支持参考图/视频/音频）"
+                  },
+                  {
+                    "value": "doubao-seedance-2-5-flash-261115",
+                    "label": "Seedance 2.5 flash（更快更便宜）"
+                  },
+                  {
+                    "value": "doubao-seedance-2-0-260128",
+                    "label": "Seedance 2.0（最高 4K）"
+                  },
+                  {
+                    "value": "doubao-seedance-1-0-pro-250528",
+                    "label": "Seedance 1.0 pro（仅首尾帧/文生视频）"
+                  }
+                ],
+                "help": "默认使用 Seedance 2.0 fast；2.5 / 2.0 需要账户余额 > 200 元或对应资源包，必须填写账号已开通的模型"
+              },
+              {
+                "credential": "DOUBAO_VIDEO_BASE_URL",
+                "label": "服务端点",
+                "type": "text",
+                "placeholder": "https://ark.cn-beijing.volces.com/api/v3",
+                "help": "一般不用改；使用其它区域时填写对应的 Ark 地址"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "doubao-video",
+          "source": {
+            "dir": "skills/doubao-video"
+          }
+        }
+      ]
+    },
+    {
+      "id": "minimax-video",
+      "name": "MiniMax 视频",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "MiniMax 影视级视频：H3 多模态参考与首尾帧（最高 2K），兼容 Hailuo 2.3 首尾帧",
+      "permissions": [
+        "network:api.minimaxi.com",
+        "network:api.minimax.io"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "minimax-video",
+          "config": {
+            "id": "minimax-video",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "timeoutMs": 1800000,
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/minimax-video/index.mjs"
+            ],
+            "env": {
+              "MINIMAX_VIDEO_API_KEY": "${credential:MINIMAX_VIDEO_API_KEY?}",
+              "MINIMAX_VIDEO_MODEL": "${credential:MINIMAX_VIDEO_MODEL?}",
+              "MINIMAX_VIDEO_BASE_URL": "${credential:MINIMAX_VIDEO_BASE_URL?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "MINIMAX_VIDEO_MODEL",
+                "label": "默认模型",
+                "type": "select",
+                "allowCustom": true,
+                "customPlaceholder": "填写账号已开通的视频模型 ID",
+                "options": [
+                  {
+                    "value": "MiniMax-H3",
+                    "label": "MiniMax-H3（默认，支持多模态参考）"
+                  },
+                  {
+                    "value": "MiniMax-H3-Max",
+                    "label": "MiniMax-H3-Max（更快，仅文生/首尾帧）"
+                  },
+                  {
+                    "value": "MiniMax-Hailuo-2.3",
+                    "label": "MiniMax-Hailuo-2.3（首尾帧）"
+                  }
+                ],
+                "help": "H3 需要按量计费 API Key；Token Plan 订阅 Key 请选择 Hailuo"
+              },
+              {
+                "credential": "MINIMAX_VIDEO_BASE_URL",
+                "label": "服务端点",
+                "type": "select",
+                "allowCustom": false,
+                "options": [
+                  {
+                    "value": "https://api.minimaxi.com",
+                    "label": "国内版（minimaxi.com，默认）"
+                  },
+                  {
+                    "value": "https://api.minimax.io",
+                    "label": "国际版（minimax.io）"
+                  }
+                ],
+                "help": "选择与你的 API Key 所属区域一致的端点"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "minimax-video",
+          "source": {
+            "dir": "skills/minimax-video"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tencent-music",
+      "name": "腾讯云音乐",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "腾讯云 TokenHub 音乐生成：纯音乐 BGM、自定义歌词演唱、自动写词，生成后保存为音频文件",
+      "permissions": [
+        "network:tokenhub.tencentmaas.com"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "tencent-music",
+          "config": {
+            "id": "tencent-music",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "timeoutMs": 900000,
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/tencent-music/index.mjs"
+            ],
+            "env": {
+              "TENCENT_MUSIC_API_KEY": "${credential:TENCENT_MUSIC_API_KEY?}",
+              "TENCENT_MUSIC_MODEL": "${credential:TENCENT_MUSIC_MODEL?}",
+              "TENCENT_MUSIC_BASE_URL": "${credential:TENCENT_MUSIC_BASE_URL?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "TENCENT_MUSIC_MODEL",
+                "label": "默认模型",
+                "type": "select",
+                "allowCustom": true,
+                "customPlaceholder": "填写 TokenHub 上可用的音乐模型 ID",
+                "options": [
+                  {
+                    "value": "minimax-music-v3.0",
+                    "label": "minimax-music-v3.0（默认）"
+                  }
+                ],
+                "help": "必须填写账号已开通的音乐模型"
+              },
+              {
+                "credential": "TENCENT_MUSIC_BASE_URL",
+                "label": "服务端点",
+                "type": "text",
+                "placeholder": "https://tokenhub.tencentmaas.com",
+                "help": "一般不用改；使用代理或私有网关时填写对应地址"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "tencent-music",
+          "source": {
+            "dir": "skills/tencent-music"
+          }
+        }
+      ]
+    },
+    {
+      "id": "amap-video",
+      "name": "高德地图视频",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "高德真实地图视频：真实路线、中国/省市行政区、世界版图、航线示意，渲染为 mp4",
+      "permissions": [
+        "network:webapi.amap.com",
+        "network:restapi.amap.com",
+        "network:vdata.amap.com"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "amap-video",
+          "config": {
+            "id": "amap-video",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "timeoutMs": 1800000,
+            "command": "python",
+            "args": [
+              "${projectRoot}/mcp/amap-video/server.py"
+            ],
+            "env": {
+              "AMAP_JS_KEY": "${credential:AMAP_JS_KEY?}",
+              "AMAP_SECURITY_CODE": "${credential:AMAP_SECURITY_CODE?}",
+              "FFMPEG_BIN": "${credential:FFMPEG_BIN?}",
+              "PYTHONDONTWRITEBYTECODE": "1"
+            },
+            "settingsSchema": [
+              {
+                "credential": "FFMPEG_BIN",
+                "label": "ffmpeg 路径",
+                "type": "text",
+                "placeholder": "留空使用 PATH 中的 ffmpeg",
+                "help": "视频合成依赖 ffmpeg；如果不在 PATH 里，填写可执行文件完整路径"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "amap-video",
+          "source": {
+            "dir": "skills/amap-video"
+          }
+        }
+      ]
+    },
+    {
+      "id": "baidu-map",
+      "name": "百度地图",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "百度地图 Agent Plan：语义化路线规划、地点检索、地理编码、天气与地图展示链接",
+      "permissions": [
+        "network:api.map.baidu.com"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "baidu-map",
+          "config": {
+            "id": "baidu-map",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/baidu-map/index.mjs"
+            ],
+            "env": {
+              "BAIDU_MAP_AUTH_TOKEN": "${credential:BAIDU_MAP_AUTH_TOKEN?}",
+              "BAIDU_MAP_BASE_URL": "${credential:BAIDU_MAP_BASE_URL?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "BAIDU_MAP_BASE_URL",
+                "label": "服务端点",
+                "type": "text",
+                "placeholder": "https://api.map.baidu.com",
+                "help": "一般不用改；使用代理或私有网关时填写对应地址"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "baidu-map",
+          "source": {
+            "dir": "skills/baidu-map"
+          }
+        }
+      ]
+    },
+    {
+      "id": "plugin-author",
+      "name": "插件作者",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "在 Sigma Plus 中创建 Skill 与 MCP：写市场目录、登记 catalog、校验语法，不自动安装",
+      "permissions": [
+        "filesystem:project"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "plugin-author",
+          "config": {
+            "id": "plugin-author",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "timeoutMs": 120000,
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/plugin-author/index.mjs"
+            ],
+            "env": {
+              "AUTHOR_PROJECT_ROOT": "${projectRoot}"
+            }
+          }
+        },
+        {
+          "type": "skill",
+          "id": "plugin-author",
+          "source": {
+            "dir": "skills/plugin-author"
+          }
+        }
+      ]
+    },
+    {
+      "id": "xlsx-upstream",
+      "name": "XLSX（上游）",
+      "version": "0.1.0",
+      "kind": "skill",
+      "description": "Anthropic 官方 XLSX 技能：公式、图表、格式与工作簿校验",
+      "components": [
+        {
+          "type": "skill",
+          "id": "xlsx-upstream",
+          "source": {
+            "dir": "skills/xlsx-upstream"
+          }
+        }
+      ]
+    },
+    {
+      "id": "flyai",
+      "name": "飞猪旅行",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "飞猪 AI 开放平台旅行搜索：酒店、机票、火车票、景点门票、关键词/语义搜索、万豪酒店与套餐，返回可预订链接",
+      "permissions": [
+        "network:flyai.open.fliggy.com",
+        "filesystem:home"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "flyai",
+          "config": {
+            "id": "flyai",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "timeoutMs": 120000,
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/flyai/index.mjs"
+            ],
+            "env": {
+              "FLYAI_API_KEY": "${credential:FLYAI_API_KEY?}",
+              "FLYAI_TIMEOUT_MS": "${credential:FLYAI_TIMEOUT_MS?}"
+            },
+            "settingsSchema": [
+              {
+                "credential": "FLYAI_TIMEOUT_MS",
+                "label": "请求超时（毫秒）",
+                "type": "text",
+                "placeholder": "60000",
+                "help": "单次查询超时时间，默认 60000"
+              }
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "flyai",
+          "source": {
+            "dir": "skills/flyai"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sy-style-new20",
+      "name": "新风格 20 种",
+      "version": "1.0.0",
+      "kind": "skill",
+      "description": "20 种 10 秒纯画面短片的代码生成引擎：油画、粉笔、刺绣、沙画、皮影、低多边形、字符画等，画面与配乐音效全部确定性生成，适合 MV 空镜与 B-roll",
+      "components": [
+        {
+          "type": "skill",
+          "id": "sy-style-new20",
+          "source": {
+            "dir": "skills/sy-style-new20"
+          }
+        }
+      ]
+    },
+    {
+      "id": "study-screen-story",
+      "name": "书房屏语",
+      "version": "1.0.0",
+      "kind": "skill",
+      "description": "固定书房/桌面空间中的电脑与手机界面叙事视频：剧本、统一场景、可读对话、连续运镜、事件级声画同步、确定性逐帧渲染和完整质检。",
+      "components": [
+        {
+          "type": "skill",
+          "id": "study-screen-story",
+          "source": {
+            "dir": "skills/study-screen-story"
+          }
+        }
+      ]
+    },
+    {
+      "id": "playwright-driver",
+      "name": "Playwright 驱动",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "用 Playwright 驱动真实 Chromium 浏览器与 Electron 桌面应用：快照 DOM 拿 ref、点击、填表、读属性、执行 JS、截图。适合验证网页/客户端界面行为，以及需要登录态的端到端流程自检。",
+      "permissions": [
+        "network:*",
+        "fs:write"
+      ],
+      "components": [
+        {
+          "type": "mcp",
+          "id": "playwright-driver",
+          "config": {
+            "id": "playwright-driver",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "timeoutMs": 120000,
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/playwright-driver/index.mjs"
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "playwright-driver",
+          "source": {
+            "dir": "skills/playwright-driver"
+          }
+        }
+      ]
+    }
+  ]
+}

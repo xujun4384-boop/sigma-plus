@@ -1,0 +1,13 @@
+{
+  "name": "@sigma-plus/mcp-deepseek-tts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DeepSeek 语音合成 MCP server",
+  "bin": {
+    "sigma-mcp-deepseek-tts": "./index.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

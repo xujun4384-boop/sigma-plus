@@ -1,0 +1,9 @@
+{
+  "id": "ui-layout-default",
+  "name": "默认布局",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "声明主插槽并绘制默认网格布局；替换它即可整体换布局",
+  "entry": "./src/index.ts"
+}

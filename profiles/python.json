@@ -1,0 +1,40 @@
+{
+  "plugins": [
+    {
+      "id": "provider-mock",
+      "path": "plugins/provider-mock",
+      "config": {
+        "turns": [
+          {
+            "toolCalls": [
+              { "name": "py_echo", "arguments": { "text": "hello from python bridge" } },
+              { "name": "py_config", "arguments": {} }
+            ]
+          },
+          {
+            "text": "Python 桥验证完成：插件加载、配置注入、工具调用与日志落盘都已跑通。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "python-bridge",
+      "path": "plugins/python-bridge"
+    },
+    {
+      "id": "python-echo",
+      "path": "plugins/python-echo",
+      "config": {
+        "greeting": "你好，来自 profile"
+      }
+    },
+    {
+      "id": "agent-loop",
+      "path": "packages/agent-loop"
+    },
+    {
+      "id": "context-budget",
+      "path": "plugins/context-budget"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "id": "ui-skills",
+  "name": "技能面板",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "设置页里的技能列表：查看已发现的技能，并逐个启用/停用",
+  "entry": "./src/index.ts",
+  "permissions": [
+    "rpc:skill-filesystem:list",
+    "rpc:skill-filesystem:set-enabled",
+    "rpc:skill-filesystem:remove"
+  ]
+}

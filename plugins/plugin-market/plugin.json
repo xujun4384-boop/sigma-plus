@@ -1,0 +1,11 @@
+{
+  "id": "plugin-market",
+  "name": "插件市场",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "从市场清单安装/卸载插件：下载到用户插件目录，校验清单后由内核自动发现",
+  "entry": "./src/index.ts",
+  "inject": ["rpc", "paths", "events", "configs"],
+  "permissions": ["rpc:plugin-market:*"]
+}

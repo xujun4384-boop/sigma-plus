@@ -1,0 +1,15 @@
+{
+  "id": "skill-filesystem",
+  "name": "本地技能",
+  "version": "0.1.0",
+  "kind": "asset",
+  "runtime": "node",
+  "description": "把目录里的 SKILL.md / <name>.md 作为技能提供出来，并支持按技能启停",
+  "entry": "./src/index.ts",
+  "inject": ["rpc", "configs"],
+  "permissions": [
+    "rpc:skill-filesystem:list",
+    "rpc:skill-filesystem:set-enabled",
+    "rpc:skill-filesystem:remove"
+  ]
+}

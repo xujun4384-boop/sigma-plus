@@ -1,0 +1,10 @@
+{
+  "id": "tool-subagent",
+  "name": "子代理",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "subagent 工具：批量把独立任务交给新的 agent 会话并行执行",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "agent", "loop-hooks", "prompt"]
+}

@@ -1,0 +1,37 @@
+{
+  "id": "shell-guard",
+  "name": "命令护栏",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "命令执行前的策略判定：按工作区范围与审批策略放行、拒绝或要求用户批准",
+  "entry": "./src/index.ts",
+  "inject": ["guards", "workspace"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "preset": {
+        "type": "string",
+        "enum": ["workspace", "guarded", "unrestricted"],
+        "default": "workspace",
+        "title": "沙箱范围",
+        "description": "workspace：只允许在工作区与附加目录内执行；guarded：每条命令都要批准；unrestricted：不限制目录"
+      },
+      "approval": {
+        "type": "string",
+        "enum": ["inherit", "ask", "never"],
+        "default": "inherit",
+        "title": "审批策略",
+        "description": "inherit 跟随沙箱范围；ask 一律先问用户；never 把本该询问的命令直接拒绝"
+      },
+      "allowedRoots": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": [],
+        "title": "额外允许的目录",
+        "description": "在工作区之外，仍允许执行命令的绝对路径或相对路径列表"
+      }
+    }
+  }
+}

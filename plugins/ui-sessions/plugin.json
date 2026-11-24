@@ -1,0 +1,9 @@
+{
+  "id": "ui-sessions",
+  "name": "会话历史",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "列出历史会话，点击后在聊天面板里继续",
+  "entry": "./src/index.ts"
+}

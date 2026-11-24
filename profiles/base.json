@@ -1,0 +1,118 @@
+{
+  "plugins": [
+    {
+      "id": "provider-mock",
+      "path": "plugins/provider-mock",
+      "config": {
+        "turns": [
+          {
+            "reasoning": "先用待办工具把任务拆开，再确认底座各环节都通了。",
+            "toolCalls": [
+              {
+                "name": "todo_write",
+                "arguments": {
+                  "todos": [
+                    { "content": "搭好内核骨架", "status": "completed" },
+                    { "content": "接入首个工具插件", "status": "in_progress" },
+                    { "content": "验证会话日志落盘", "status": "pending" }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "text": "## 底座验证完成\n\n以下环节都已跑通：\n\n- 插件加载\n- 工具调用\n- 会话日志落盘\n\n```json\n{ \"ok\": true }\n```"
+          },
+          {
+            "text": "第二轮完成。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "workspace",
+      "path": "plugins/workspace"
+    },
+    {
+      "id": "llm-openai",
+      "path": "plugins/llm-openai"
+    },
+    {
+      "id": "llm-anthropic",
+      "path": "plugins/llm-anthropic"
+    },
+    {
+      "id": "tool-todo",
+      "path": "plugins/tool-todo"
+    },
+    {
+      "id": "tool-ask-user",
+      "path": "plugins/tool-ask-user"
+    },
+    {
+      "id": "tool-fs",
+      "path": "plugins/tool-fs"
+    },
+    {
+      "id": "tool-shell",
+      "path": "plugins/tool-shell"
+    },
+    {
+      "id": "shell-guard",
+      "path": "plugins/shell-guard"
+    },
+    {
+      "id": "sandbox-windows-acl",
+      "path": "plugins/sandbox-windows-acl",
+      "enabled": false
+    },
+    {
+      "id": "schedule",
+      "path": "plugins/schedule"
+    },
+    {
+      "id": "terminal",
+      "path": "plugins/terminal"
+    },
+    {
+      "id": "skill-filesystem",
+      "path": "plugins/skill-filesystem"
+    },
+    {
+      "id": "tool-skill",
+      "path": "plugins/tool-skill"
+    },
+    {
+      "id": "agent-loop",
+      "path": "packages/agent-loop"
+    },
+    {
+      "id": "context-budget",
+      "path": "plugins/context-budget"
+    },
+    {
+      "id": "context-compaction",
+      "path": "plugins/context-compaction"
+    },
+    {
+      "id": "tool-subagent",
+      "path": "plugins/tool-subagent"
+    },
+    {
+      "id": "project-memory",
+      "path": "plugins/project-memory"
+    },
+    {
+      "id": "mcp-catalog",
+      "path": "plugins/mcp-catalog"
+    },
+    {
+      "id": "plugin-market",
+      "path": "plugins/plugin-market"
+    },
+    {
+      "id": "mcp-client",
+      "path": "plugins/mcp-client"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "id": "terminal",
+  "name": "终端",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "把模型与用户执行的命令汇聚成同一个终端视图，并提供列表、快照、执行与结束操作",
+  "entry": "./src/index.ts",
+  "inject": ["shell", "rpc"],
+  "permissions": ["rpc:terminal:*", "service:shell"],
+  "ui": {
+    "slot": "files",
+    "title": "终端会话",
+    "panels": [{
+      "id": "sessions",
+      "title": "会话",
+      "view": "table",
+      "fields": ["command", "origin", "status", "exitCode"],
+      "emptyText": "还没有终端会话",
+      "source": { "operation": "list", "pollMs": 2000 }
+    }],
+    "actions": [
+      { "label": "清理已结束", "operation": "clear", "confirm": true }
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "llm-anthropic",
+  "name": "Anthropic Provider",
+  "version": "0.1.0",
+  "kind": "provider",
+  "runtime": "node",
+  "description": "接入 Anthropic Messages 协议（含 extended thinking 签名回放）",
+  "entry": "./src/index.ts"
+}

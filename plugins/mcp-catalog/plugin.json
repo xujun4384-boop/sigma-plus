@@ -1,0 +1,11 @@
+{
+  "id": "mcp-catalog",
+  "name": "MCP 目录",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "内置 MCP 模板、官方 MCP Registry 与任意 mcpServers JSON 来源",
+  "entry": "./src/index.ts",
+  "inject": ["rpc"],
+  "permissions": ["rpc:mcp-catalog:parse"]
+}

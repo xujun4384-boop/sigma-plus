@@ -1,0 +1,13 @@
+{
+  "name": "@sigma-plus/mcp-minimax-tts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MiniMax 语音合成（T2A v2）MCP server",
+  "bin": {
+    "sigma-mcp-minimax-tts": "./index.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

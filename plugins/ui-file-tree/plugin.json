@@ -1,0 +1,9 @@
+{
+  "id": "ui-file-tree",
+  "name": "文件树",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "只读文件树，点击文件通过事件总线通知预览区",
+  "entry": "./src/index.ts"
+}

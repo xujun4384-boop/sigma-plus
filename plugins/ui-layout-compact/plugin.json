@@ -1,0 +1,23 @@
+{
+  "id": "ui-layout-compact",
+  "name": "紧凑布局",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "侧边栏横向排列、主区与预览上下分栏的紧凑布局",
+  "entry": "./src/index.ts",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "rightWidth": {
+        "type": "integer",
+        "default": 340,
+        "minimum": 240,
+        "maximum": 520,
+        "title": "右栏默认宽度",
+        "description": "预览与文件树所在右栏的初始宽度（像素）；用户拖动后以拖动结果为准。"
+      }
+    }
+  }
+}

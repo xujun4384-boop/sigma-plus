@@ -1,0 +1,10 @@
+{
+  "id": "ui-todo",
+  "name": "任务清单",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "在右侧文件栏查看当前会话的任务清单并切换状态",
+  "entry": "./src/index.ts",
+  "permissions": ["rpc:tool-todo:snapshot", "rpc:tool-todo:setStatus"]
+}

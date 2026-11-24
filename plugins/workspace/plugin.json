@@ -1,0 +1,10 @@
+{
+  "id": "workspace",
+  "name": "工作区",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "提供主工作目录与附加目录，供工具与提示词读取",
+  "entry": "./src/index.ts",
+  "inject": []
+}

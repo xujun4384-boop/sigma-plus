@@ -1,0 +1,10 @@
+{
+  "id": "tool-skill",
+  "name": "技能加载",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "把技能目录呈现给模型，并提供 skill 工具按需加载完整说明",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "prompt"]
+}

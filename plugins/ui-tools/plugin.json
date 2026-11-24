@@ -1,0 +1,9 @@
+{
+  "id": "ui-tools",
+  "name": "内核工具面板",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "通过宿主桥读取内核已加载的工具列表",
+  "entry": "./src/index.ts"
+}

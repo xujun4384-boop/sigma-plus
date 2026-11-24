@@ -1,0 +1,10 @@
+{
+  "id": "context-compaction",
+  "name": "上下文压缩",
+  "version": "0.1.0",
+  "kind": "agent",
+  "runtime": "node",
+  "description": "超出预算时把历史折叠成摘要，保留最近若干条消息",
+  "entry": "./src/index.ts",
+  "inject": ["llm", "loop-hooks"]
+}

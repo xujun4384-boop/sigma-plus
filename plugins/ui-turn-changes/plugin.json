@@ -1,0 +1,9 @@
+{
+  "id": "ui-turn-changes",
+  "name": "回合改动",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "每轮结束后列出本轮新增与修改的文件，显示增删行数并可点击在预览区打开",
+  "entry": "./src/index.ts"
+}

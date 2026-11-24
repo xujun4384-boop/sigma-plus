@@ -1,0 +1,10 @@
+{
+  "id": "client-memory-prompt",
+  "name": "个人记忆提示",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "在系统提示里说明 client_memory 记忆服务的用途与隐私边界，让模型知道何时该读取",
+  "entry": "./src/index.ts",
+  "inject": ["prompt"]
+}

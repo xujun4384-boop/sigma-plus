@@ -1,0 +1,10 @@
+{
+  "id": "ui-diff",
+  "name": "Diff 预览",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "在预览面板里对比会话修改前快照与本地磁盘内容",
+  "entry": "./src/index.ts",
+  "permissions": ["rpc:tool-fs:snapshot"]
+}

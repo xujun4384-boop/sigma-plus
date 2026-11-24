@@ -1,0 +1,10 @@
+{
+  "id": "agent-loop",
+  "name": "默认 Agent Loop",
+  "version": "0.1.0",
+  "kind": "agent",
+  "runtime": "node",
+  "description": "消息 → 模型 → 工具 → 回填的最小循环，作为 agent 服务插件提供",
+  "entry": "./src/index.ts",
+  "inject": ["llm", "tools", "session"]
+}

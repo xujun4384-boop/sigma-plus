@@ -1,0 +1,9 @@
+{
+  "id": "ui-workspace-extra",
+  "name": "附加目录",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "在文件栏维护当前工作目录的附加目录；agent 同样可读写",
+  "entry": "./src/index.ts"
+}

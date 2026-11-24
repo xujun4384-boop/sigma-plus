@@ -1,0 +1,20 @@
+{
+  "id": "python-echo",
+  "name": "Python Echo",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "python",
+  "description": "Python 桥的端到端示例插件",
+  "entry": "./plugin.py",
+  "permissions": ["rpc:python-echo:greet"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "greeting": {
+        "type": "string",
+        "default": "hello from python"
+      }
+    }
+  }
+}

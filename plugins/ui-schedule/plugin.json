@@ -1,0 +1,15 @@
+{
+  "id": "ui-schedule",
+  "name": "定时任务面板",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "左栏管理定时任务：查看、创建、暂停/恢复、立即运行与删除",
+  "entry": "./src/index.ts",
+  "permissions": [
+    "rpc:schedule:list",
+    "rpc:schedule:create",
+    "rpc:schedule:edit",
+    "rpc:schedule:run"
+  ]
+}

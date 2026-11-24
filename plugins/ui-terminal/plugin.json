@@ -1,0 +1,16 @@
+{
+  "id": "ui-terminal",
+  "name": "终端",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "在右侧文件栏里查看模型与用户执行的命令输出，并直接运行命令",
+  "entry": "./src/index.ts",
+  "permissions": [
+    "rpc:terminal:list",
+    "rpc:terminal:snapshot",
+    "rpc:terminal:run",
+    "rpc:terminal:kill",
+    "rpc:terminal:clear"
+  ]
+}

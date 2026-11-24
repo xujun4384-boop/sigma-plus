@@ -1,0 +1,13 @@
+{
+  "name": "@sigma-plus/mcp-doubao-tts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "豆包语音合成（火山引擎 openspeech）MCP server",
+  "bin": {
+    "sigma-mcp-doubao-tts": "./index.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

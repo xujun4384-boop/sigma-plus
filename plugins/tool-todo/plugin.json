@@ -1,0 +1,11 @@
+{
+  "id": "tool-todo",
+  "name": "任务列表工具",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "todo_write 工具：记录多步任务列表，并向界面提供按会话读取与改状态的能力",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "session", "rpc"],
+  "permissions": ["rpc:tool-todo:*", "service:tools", "service:session"]
+}

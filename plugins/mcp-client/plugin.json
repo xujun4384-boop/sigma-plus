@@ -1,0 +1,11 @@
+{
+  "id": "mcp-client",
+  "name": "MCP 客户端",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "通过 stdio / HTTP / SSE 接入外部 MCP server，并把其工具注册进内核；凭据用 ${credential:NAME} 占位符引用",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "credentials", "rpc"],
+  "permissions": ["rpc:mcp-client:state", "service:tools", "service:credentials"]
+}

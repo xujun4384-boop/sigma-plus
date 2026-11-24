@@ -1,0 +1,10 @@
+{
+  "id": "python-bridge",
+  "name": "Python 运行时桥",
+  "version": "0.1.0",
+  "kind": "provider",
+  "runtime": "node",
+  "description": "为 runtime=python 的插件提供 stdio JSON-RPC 运行时",
+  "entry": "./src/index.ts",
+  "inject": ["runtimes"]
+}

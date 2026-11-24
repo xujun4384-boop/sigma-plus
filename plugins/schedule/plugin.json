@@ -1,0 +1,22 @@
+{
+  "id": "schedule",
+  "name": "定时任务",
+  "version": "0.1.0",
+  "kind": "asset",
+  "runtime": "node",
+  "description": "宿主级定时任务：按一次、间隔、每天、每周或 Cron 到点把指令投递到会话并立即执行一轮；提供 schedule_* 工具与管理面板接口",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "rpc", "paths"],
+  "permissions": ["rpc:schedule:*", "service:tools"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "timeZoneNote": {
+        "type": "string",
+        "title": "时区提示",
+        "description": "展示给界面的说明；留空使用系统本地时区"
+      }
+    }
+  }
+}

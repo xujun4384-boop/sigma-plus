@@ -1,0 +1,13 @@
+{
+  "name": "@sigma-plus/mcp-fengniao",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "风鸟（Riskbird）企业查询 MCP server",
+  "bin": {
+    "sigma-mcp-fengniao": "./index.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

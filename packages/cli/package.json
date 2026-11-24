@@ -1,0 +1,13 @@
+{
+  "name": "@sigma-plus/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "sigma-plus": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sigma-plus/agent-loop": "*",
+    "@sigma-plus/core": "*"
+  }
+}

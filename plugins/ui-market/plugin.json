@@ -1,0 +1,17 @@
+{
+  "id": "ui-market",
+  "name": "插件市场",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "设置页：浏览市场清单，安装或卸载插件",
+  "entry": "./src/index.ts",
+  "permissions": [
+    "rpc:plugin-market:catalog",
+    "rpc:plugin-market:installed",
+    "rpc:plugin-market:install",
+    "rpc:plugin-market:uninstall",
+    "rpc:plugin-market:package-state",
+    "rpc:plugin-market:set-enabled"
+  ]
+}

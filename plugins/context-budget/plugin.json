@@ -1,0 +1,10 @@
+{
+  "id": "context-budget",
+  "name": "上下文预算",
+  "version": "0.1.0",
+  "kind": "agent",
+  "runtime": "node",
+  "description": "请求前截断超长工具结果，并按模型窗口校验预算",
+  "entry": "./src/index.ts",
+  "inject": ["loop-hooks"]
+}

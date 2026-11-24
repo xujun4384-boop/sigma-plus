@@ -1,0 +1,23 @@
+{
+  "id": "ui-font",
+  "name": "字体大小",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "统一调整界面字号；只缩放界面，不改动会话内容与代码",
+  "entry": "./src/index.ts",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "scale": {
+        "type": "number",
+        "default": 1,
+        "minimum": 0.8,
+        "maximum": 1.6,
+        "title": "界面缩放",
+        "description": "1 为默认大小；小于 1 缩小，大于 1 放大。改动后立即生效。"
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "ui-settings",
+  "name": "设置",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "设置面板：启停 UI 插件、切换活动布局；locked 保证入口不会被自己关掉",
+  "entry": "./src/index.ts",
+  "locked": true
+}

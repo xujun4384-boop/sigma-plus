@@ -1,0 +1,10 @@
+{
+  "id": "ui-window-controls",
+  "name": "窗口控制",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "无边框窗口的最小化 / 最大化 / 关闭按钮；浏览器预览时不渲染",
+  "entry": "./src/index.ts",
+  "locked": true
+}

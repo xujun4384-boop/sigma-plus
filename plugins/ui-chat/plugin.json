@@ -1,0 +1,10 @@
+{
+  "id": "ui-chat",
+  "name": "聊天",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "会话聊天面板：按轮显示 assistant 消息、工具调用与结果",
+  "entry": "./src/index.ts",
+  "permissions": ["rpc:tool-todo:snapshot", "rpc:terminal:list", "rpc:terminal:kill"]
+}

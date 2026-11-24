@@ -1,0 +1,9 @@
+{
+  "id": "ui-plugin-panels",
+  "name": "插件面板",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "读取其它插件 plugin.json 里的 ui 声明，用通用视图渲染它们，不需要插件自带前端代码",
+  "entry": "./src/index.ts"
+}

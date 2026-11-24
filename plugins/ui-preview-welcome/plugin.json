@@ -1,0 +1,9 @@
+{
+  "id": "ui-preview-welcome",
+  "name": "预览欢迎页",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "预览区没有文件时显示 SIGMA 欢迎动画；仅在默认布局生效，可在插件列表里关闭",
+  "entry": "./src/index.ts"
+}

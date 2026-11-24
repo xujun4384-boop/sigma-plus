@@ -1,0 +1,16 @@
+{
+  "id": "ui-voice-input",
+  "name": "语音输入按钮",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "在聊天输入区显示语音输入按钮，调用 voice-input 能力把识别文本插入输入框",
+  "entry": "./src/index.ts",
+  "permissions": [
+    "rpc:voice-input:start",
+    "rpc:voice-input:stop",
+    "rpc:voice-input:cancel",
+    "rpc:voice-input:status",
+    "rpc:voice-input:poll"
+  ]
+}

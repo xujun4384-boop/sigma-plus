@@ -1,0 +1,9 @@
+{
+  "id": "ui-project-memory",
+  "name": "项目记忆",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "设置页：查看当前文件夹的项目地图状态，并由用户决定是否扫描",
+  "entry": "./src/index.ts"
+}

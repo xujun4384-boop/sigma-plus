@@ -1,0 +1,9 @@
+{
+  "id": "ui-approval",
+  "name": "命令审批",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "命令需要批准时弹出确认框；无应答按拒绝处理",
+  "entry": "./src/index.ts"
+}

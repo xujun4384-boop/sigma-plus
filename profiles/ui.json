@@ -1,0 +1,28 @@
+{
+  "plugins": [
+    { "id": "ui-layout-default", "path": "plugins/ui-layout-default" },
+    { "id": "ui-layout-compact", "path": "plugins/ui-layout-compact" },
+    { "id": "ui-settings", "path": "plugins/ui-settings" },
+    { "id": "ui-font", "path": "plugins/ui-font" },
+    { "id": "ui-approval", "path": "plugins/ui-approval" },
+    { "id": "ui-ask-user", "path": "plugins/ui-ask-user" },
+    { "id": "ui-terminal", "path": "plugins/ui-terminal" },
+    { "id": "ui-plugin-panels", "path": "plugins/ui-plugin-panels" },
+    { "id": "ui-window-controls", "path": "plugins/ui-window-controls" },
+    { "id": "ui-chat", "path": "plugins/ui-chat" },
+    { "id": "ui-subagent", "path": "plugins/ui-subagent" },
+    { "id": "ui-turn-stats", "path": "plugins/ui-turn-stats" },
+    { "id": "ui-turn-changes", "path": "plugins/ui-turn-changes" },
+    { "id": "ui-file-tree", "path": "plugins/ui-file-tree" },
+    { "id": "ui-sessions", "path": "plugins/ui-sessions" },
+    { "id": "ui-schedule", "path": "plugins/ui-schedule" },
+    { "id": "ui-mcp", "path": "plugins/ui-mcp" },
+    { "id": "ui-skills", "path": "plugins/ui-skills" },
+    { "id": "ui-project-memory", "path": "plugins/ui-project-memory" },
+    { "id": "ui-market", "path": "plugins/ui-market" },
+    { "id": "ui-preview", "path": "plugins/ui-preview" },
+    { "id": "ui-diff", "path": "plugins/ui-diff" },
+    { "id": "ui-preview-welcome", "path": "plugins/ui-preview-welcome" },
+    { "id": "ui-tools", "path": "plugins/ui-tools" }
+  ]
+}

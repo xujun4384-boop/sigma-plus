@@ -1,0 +1,9 @@
+{
+  "id": "llm-openai",
+  "name": "OpenAI 兼容 Provider",
+  "version": "0.1.0",
+  "kind": "provider",
+  "runtime": "node",
+  "description": "接入任何遵循 chat/completions 协议的服务（OpenAI / DeepSeek / Kimi / Qwen / vLLM 等）",
+  "entry": "./src/index.ts"
+}

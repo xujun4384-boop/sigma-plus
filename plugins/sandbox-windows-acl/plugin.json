@@ -1,0 +1,22 @@
+{
+  "id": "sandbox-windows-acl",
+  "name": "Windows 沙箱",
+  "version": "0.1.0",
+  "kind": "asset",
+  "runtime": "node",
+  "description": "用 Windows 受限令牌限制 shell 的写入范围：可读任意文件，只允许写工作区、附加目录与私有临时目录；默认关闭，启用后所有 shell 命令都走沙箱",
+  "entry": "./src/index.ts",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "mode": {
+        "type": "string",
+        "enum": ["workspace-write", "read-only"],
+        "default": "workspace-write",
+        "title": "沙箱模式",
+        "description": "workspace-write：只能写工作区与附加目录；read-only：禁止任何写入"
+      }
+    }
+  }
+}

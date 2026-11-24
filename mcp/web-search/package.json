@@ -1,0 +1,13 @@
+{
+  "name": "@sigma-plus/mcp-web-search",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "联网搜索 MCP server（Kimi Search / DeepSeek Search）",
+  "bin": {
+    "sigma-mcp-web-search": "./index.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

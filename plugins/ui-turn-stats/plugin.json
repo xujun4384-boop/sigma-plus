@@ -1,0 +1,9 @@
+{
+  "id": "ui-turn-stats",
+  "name": "回合统计",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "每轮对话结束后显示耗时、token、输出速度与上下文占用率",
+  "entry": "./src/index.ts"
+}

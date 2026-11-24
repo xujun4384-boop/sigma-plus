@@ -1,0 +1,9 @@
+{
+  "id": "ui-preview",
+  "name": "代码预览",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "只读代码预览，带语法高亮，响应文件树发出的 file/open 事件",
+  "entry": "./src/index.ts"
+}

@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { Kernel, createLogger } from '@sigma-plus/core'
+import { nextCronOccurrence, parseCron } from '../src/cron.ts'
+import { nextOccurrence, normalizeTiming, type ScheduleTask } from '../src/domain.ts'
+
+const logger = createLogger('test', { minLevel: 'error', sink: () => undefined })
+
+function makeDir(prefix: string): Promise<string> {
+  return mkdtemp(join(tmpdir(), prefix))
+}
+
+test('Cron：五段表达式计算下一次发生时点', () => {
+  const monday = new Date(2026, 0, 5, 10, 7, 30)
+  const fields = parseCron('*/15 9-17 * * 1-5')
+  const next = nextCronOccurrence(fields, monday)
+  assert.ok(next)
+  assert.equal(next.getHours(), 10)
+  assert.equal(next.getMinutes(), 15)
+  assert.equal(next.getDate(), 5)
+
+  const weekend = new Date(2026, 0, 3, 12, 0, 0)
+  const future = nextCronOccurrence(parseCron('0 9 * * 1-5'), weekend)
+  assert.ok(future)
+  assert.equal(future.getDay(), 1)
+  assert.equal(future.getHours(), 9)
+})
+
+test('Cron：日与周同时受限时取并集', () => {
+  const fields = parseCron('0 12 1 * 1')
+  const base = new Date(2026, 0, 6, 13, 0, 0)
+  const next = nextCronOccurrence(fields, base)
+  assert.ok(next)
+  const isFirstDay = next.getDate() === 1
+  const isMonday = next.getDay() === 1
+  assert.ok(isFirstDay || isMonday)
+})
+
+test('Cron：非法表达式给出可读错误', () => {
+  assert.throws(() => parseCron('* * *'), /五段/u)
+  assert.throws(() => parseCron('61 * * * *'), /范围/u)
+  assert.throws(() => parseCron('* * * * 8'), /范围/u)
+})
+
+test('daily / weekly / every / at 的下一次发生时点', () => {
+  const base = new Date(2026, 0, 5, 10, 0, 30)
+
+  const daily = nextOccurrence(normalizeTiming({ kind: 'daily', time: '09:00' }, base), base)
+  assert.ok(daily)
+  assert.equal(daily.getDate(), 6)
+  assert.equal(daily.getHours(), 9)
+
+  const weekly = nextOccurrence(
+    normalizeTiming({ kind: 'weekly', time: '09:00', weekdays: [1] }, base),
+    base,
+  )
+  assert.ok(weekly)
+  assert.equal(weekly.getDay(), 1)
+  assert.equal(weekly.getDate(), 12)
+
+  const every = normalizeTiming({ kind: 'every', everySeconds: 60 }, base)
+  const tick = nextOccurrence(every, new Date(base.getTime() + 30_000))
+  assert.ok(tick)
+  assert.equal(tick.getTime(), base.getTime() + 60_000)
+
+  const at = normalizeTiming({ kind: 'at', at: new Date(base.getTime() + 3600_000).toISOString() }, base)
+  assert.ok(nextOccurrence(at, base))
+  assert.equal(nextOccurrence(at, new Date(base.getTime() + 7200_000)), undefined)
+})
+
+test('定时任务：创建、列表、暂停、删除与立即执行', async () => {
+  const home = await makeDir('sigma-schedule-home-')
+  const workspace = await makeDir('sigma-schedule-ws-')
+  const profilePath = join(home, 'profile.json')
+  const projectRoot = process.cwd()
+  await writeFile(profilePath, JSON.stringify({
+    plugins: [
+      { id: 'provider-mock', path: join(projectRoot, 'plugins', 'provider-mock'), config: {
+        turns: [{ text: '定时任务执行完成' }],
+      } },
+      { id: 'agent-loop', path: join(projectRoot, 'packages', 'agent-loop') },
+      { id: 'schedule', path: join(projectRoot, 'plugins', 'schedule') },
+    ],
+  }), 'utf8')
+
+  const kernel = await Kernel.create({ projectRoot, profilePath, homeDir: home, logger })
+  await kernel.load()
+  try {
+    assert.ok(kernel.tools.get('schedule_create'))
+    assert.ok(kernel.tools.get('schedule_list'))
+    assert.ok(kernel.tools.get('schedule_view'))
+    assert.ok(kernel.tools.get('schedule_edit'))
+
+    const future = new Date(Date.now() + 3600_000).toISOString()
+    const created = await kernel.rpc.invoke('schedule', 'create', {
+      title: '检查部署',
+      prompt: '检查部署状态',
+      kind: 'at',
+      at: future,
+      targetKind: 'new_once',
+      cwd: workspace,
+      provider: 'mock',
+      model: 'mock-1',
+    }) as ScheduleTask
+    assert.equal(created.status, 'active')
+    assert.equal(created.title, '检查部署')
+    assert.equal(created.provider, 'mock')
+    assert.equal(created.model, 'mock-1')
+
+    const page = await kernel.rpc.invoke('schedule', 'list', {}) as { total: number; items: ScheduleTask[] }
+    assert.equal(page.total, 1)
+    assert.equal(page.items[0]?.id, created.id)
+
+    const stored = JSON.parse(await readFile(join(home, 'schedule.json'), 'utf8')) as {
+      tasks: ScheduleTask[]
+    }
+    assert.equal(stored.tasks.length, 1)
+
+    const paused = await kernel.rpc.invoke('schedule', 'edit', {
+      id: created.id,
+      action: 'update',
+      active: false,
+    }) as ScheduleTask
+    assert.equal(paused.status, 'paused')
+
+    const started: string[] = []
+    const finished: string[] = []
+    const offStart = kernel.events.on('schedule/delivering', (payload) => {
+      const data = payload as { sessionId?: string } | undefined
+      if (data?.sessionId) started.push(data.sessionId)
+    })
+    const offDone = kernel.events.on('schedule/delivered', (payload) => {
+      const data = payload as { sessionId?: string } | undefined
+      if (data?.sessionId) finished.push(data.sessionId)
+    })
+
+    const ran = await kernel.rpc.invoke('schedule', 'run', { id: created.id }) as ScheduleTask
+    assert.equal(ran.lastRun?.ok, true, JSON.stringify(ran.lastRun))
+    assert.ok(ran.lastRun?.sessionId)
+    // 事件必须走内核 events 服务，界面才能收到刷新通知。
+    assert.ok(started.includes(String(ran.lastRun?.sessionId)))
+    assert.ok(finished.includes(String(ran.lastRun?.sessionId)))
+    offStart.dispose()
+    offDone.dispose()
+
+    const sessions = await kernel.sessions.list()
+    assert.ok(sessions.includes(String(ran.lastRun?.sessionId)))
+    const events = await kernel.sessions.read(String(ran.lastRun?.sessionId))
+    const start = events.find((event) => event.type === 'turn/start')
+    assert.equal((start?.data as { provider?: string } | undefined)?.provider, 'mock')
+    const messages = events.filter((event) => event.type === 'message')
+    assert.ok(messages.length > 0)
+    assert.match(JSON.stringify(messages), /定时任务/u)
+    assert.match(JSON.stringify(messages), /检查部署状态/u)
+
+    // 模型路由不存在时，投递必须标记失败，不能显示“执行成功”。
+    const broken = await kernel.rpc.invoke('schedule', 'create', {
+      title: '错误模型',
+      prompt: '这条应该失败',
+      kind: 'at',
+      at: new Date(Date.now() + 3600_000).toISOString(),
+      targetKind: 'new',
+      cwd: workspace,
+      provider: 'no-such-provider',
+    }) as ScheduleTask
+    const failed = await kernel.rpc.invoke('schedule', 'run', { id: broken.id }) as ScheduleTask
+    assert.equal(failed.lastRun?.ok, false)
+    assert.ok(failed.lastRun?.error)
+
+    const deleted = await kernel.rpc.invoke('schedule', 'edit', {
+      id: created.id,
+      action: 'delete',
+    }) as { deleted: true }
+    assert.equal(deleted.deleted, true)
+    await kernel.rpc.invoke('schedule', 'edit', { id: broken.id, action: 'delete' })
+    const empty = await kernel.rpc.invoke('schedule', 'list', {}) as { total: number }
+    assert.equal(empty.total, 0)
+  } finally {
+    await kernel.dispose()
+    await rm(home, { recursive: true, force: true }).catch(() => undefined)
+    await rm(workspace, { recursive: true, force: true }).catch(() => undefined)
+  }
+})

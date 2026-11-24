@@ -1,0 +1,11 @@
+{
+  "id": "tool-ask-user",
+  "name": "询问用户",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "ask_user_question 工具：任务中途向用户提问，等待回答后继续执行",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "questions"],
+  "permissions": ["service:tools"]
+}

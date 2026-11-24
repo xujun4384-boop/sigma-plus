@@ -1,0 +1,24 @@
+{
+  "name": "@sigma-plus/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && electron .",
+    "smoke": "node build.mjs && node smoke.mjs"
+  },
+  "dependencies": {
+    "@sigma-plus/core": "*",
+    "@sigma-plus/ui-bundler": "*",
+    "chokidar": "^4.0.3",
+    "mammoth": "^1.13.0",
+    "monaco-editor": "^0.57.0",
+    "node-pptx-png-v2": "^1.0.7",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "electron": "^44.7.0"
+  }
+}

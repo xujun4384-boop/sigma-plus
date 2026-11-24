@@ -1,0 +1,9 @@
+{
+  "id": "ui-ask-user",
+  "name": "询问用户",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "渲染 ask_user_question 的问答表单：单选、多选、开放输入，逐题作答后回传",
+  "entry": "./src/index.ts"
+}

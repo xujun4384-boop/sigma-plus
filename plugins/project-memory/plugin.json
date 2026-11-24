@@ -1,0 +1,10 @@
+{
+  "id": "project-memory",
+  "name": "项目记忆",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "维护目标文件夹的 .sigma2.0/memory：目录地图与按日期分组的任务进度，兼容 Sigma",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "prompt", "loop-hooks"]
+}

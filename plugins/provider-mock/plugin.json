@@ -1,0 +1,9 @@
+{
+  "id": "provider-mock",
+  "name": "可编排 Mock Provider",
+  "version": "0.1.0",
+  "kind": "provider",
+  "runtime": "node",
+  "description": "确定性的 llm 服务实现，用于离线演示与测试",
+  "entry": "./src/index.ts"
+}

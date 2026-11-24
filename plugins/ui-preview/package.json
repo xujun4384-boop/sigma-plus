@@ -1,0 +1,18 @@
+{
+  "name": "@sigma-plus/plugin-ui-preview",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sigma-plus/ui": "*",
+    "dompurify": "^3.4.18",
+    "highlight.js": "^11.11.0",
+    "mammoth": "^1.6.0",
+    "marked": "^18.2.1",
+    "monaco-editor": "^0.52.0",
+    "xlsx": "^0.18.5"
+  }
+}

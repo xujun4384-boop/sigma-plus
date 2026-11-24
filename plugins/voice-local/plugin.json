@@ -1,0 +1,10 @@
+{
+  "id": "voice-local",
+  "name": "本地语音识别",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "使用 sherpa-onnx 的本地中文流式识别模型（首次使用自动下载约 70MB），为语音输入能力提供离线后端",
+  "entry": "./src/index.ts",
+  "inject": ["voice-input", "paths"]
+}

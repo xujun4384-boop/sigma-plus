@@ -1,0 +1,13 @@
+{
+  "name": "@sigma-plus/ui-bundler",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sigma-plus/core": "*",
+    "esbuild": "^0.25.0"
+  }
+}

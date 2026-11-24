@@ -1,0 +1,17 @@
+{
+  "id": "voice-input",
+  "name": "语音输入能力",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "跨平台语音输入能力：对界面提供稳定的 RPC，具体识别后端由平台插件注册",
+  "entry": "./src/index.ts",
+  "inject": ["rpc"],
+  "permissions": [
+    "rpc:voice-input:start",
+    "rpc:voice-input:stop",
+    "rpc:voice-input:cancel",
+    "rpc:voice-input:status",
+    "rpc:voice-input:poll"
+  ]
+}

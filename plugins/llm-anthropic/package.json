@@ -1,0 +1,12 @@
+{
+  "name": "@sigma-plus/plugin-llm-anthropic",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sigma-plus/core": "*"
+  }
+}

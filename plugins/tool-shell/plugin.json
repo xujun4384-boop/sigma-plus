@@ -1,0 +1,10 @@
+{
+  "id": "tool-shell",
+  "name": "命令执行",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "shell 工具：执行命令，输出按尾部保留并落盘完整内容",
+  "entry": "./src/index.ts",
+  "inject": ["tools"]
+}

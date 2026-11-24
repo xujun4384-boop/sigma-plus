@@ -1,0 +1,9 @@
+{
+  "id": "ui-subagent",
+  "name": "子代理",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "在聊天区的工具行里嵌套展示子代理的任务过程与结果",
+  "entry": "./src/index.ts"
+}

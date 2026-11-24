@@ -1,0 +1,12 @@
+{
+  "id": "tool-fs",
+  "name": "文件工具",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "read / write / edit / glob / grep：agent 的基础文件能力",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "session", "rpc", "paths"],
+  "locked": true,
+  "permissions": ["rpc:tool-fs:*", "service:tools", "service:session"]
+}
