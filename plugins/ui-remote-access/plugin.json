@@ -1,0 +1,12 @@
+{
+  "id": "ui-remote-access",
+  "name": "远程访问设置",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "设置页：查看远程访问状态、启动/停止网关、复制连接信息",
+  "entry": "./src/index.ts",
+  "permissions": [
+    "rpc:remote-access:*"
+  ]
+}
