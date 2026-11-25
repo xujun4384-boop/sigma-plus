@@ -1,0 +1,71 @@
+{
+  "id": "remote-access",
+  "name": "远程访问网关",
+  "version": "0.1.0",
+  "kind": "asset",
+  "runtime": "node",
+  "description": "为手机与远程客户端提供连接网关：设备令牌、会话流式、审批与提问；不修改宿主代码，随插件启停",
+  "entry": "./src/index.ts",
+  "inject": [
+    "agent",
+    "session",
+    "llm",
+    "approval",
+    "questions",
+    "workspace",
+    "tools",
+    "events",
+    "paths",
+    "rpc"
+  ],
+  "permissions": [
+    "service:session",
+    "service:tools",
+    "rpc:remote-access:*",
+    "rpc:skill-filesystem:list",
+    "rpc:mcp-client:state"
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "autoStart": {
+        "type": "boolean",
+        "default": true,
+        "title": "启动时自动开启",
+        "description": "插件加载后自动启动本地 WebSocket 网关；只监听本机地址时是安全的"
+      },
+      "host": {
+        "type": "string",
+        "default": "127.0.0.1",
+        "title": "监听地址",
+        "description": "默认只监听本机；局域网试验时可改为 0.0.0.0，并确保令牌不泄露"
+      },
+      "port": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 17890,
+        "title": "监听端口",
+        "description": "0 表示由系统分配随机端口，实际端口会写入 remote/state.json"
+      },
+      "token": {
+        "type": "string",
+        "default": "",
+        "title": "访问令牌",
+        "description": "留空时首次启动自动生成并保存到 remote/state.json"
+      },
+      "relayUrl": {
+        "type": "string",
+        "default": "",
+        "title": "中转地址",
+        "description": "例如 wss://relay.example.com；留空表示不连接中转"
+      },
+      "hostKey": {
+        "type": "string",
+        "default": "",
+        "title": "中转主机密钥",
+        "description": "与中转服务 RELAY_HOST_KEY 保持一致；不要泄露"
+      }
+    }
+  }
+}

@@ -1,0 +1,1254 @@
+package com.sigma.plus.remote.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.sigma.plus.remote.R
+import com.sigma.plus.remote.data.ApprovalUi
+import com.sigma.plus.remote.data.ChatState
+import com.sigma.plus.remote.data.ChatStep
+import com.sigma.plus.remote.data.ChatTool
+import com.sigma.plus.remote.data.ChatTurn
+import com.sigma.plus.remote.data.ConnState
+import com.sigma.plus.remote.data.FileChange
+import com.sigma.plus.remote.data.ModelInfo
+import com.sigma.plus.remote.data.QuestionUi
+import com.sigma.plus.remote.data.ToolStatus
+import com.sigma.plus.remote.data.TurnUsage
+import com.sigma.plus.remote.data.toolTitle
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    chat: ChatState,
+    models: List<ModelInfo>,
+    selectedModel: ModelInfo?,
+    connection: ConnState,
+    approvals: List<ApprovalUi>,
+    questions: List<QuestionUi>,
+    onBack: () -> Unit,
+    onSend: (String) -> Unit,
+    onCancel: () -> Unit,
+    onSelectModel: (ModelInfo) -> Unit,
+    onApproval: (String, Boolean) -> Unit,
+    onQuestion: (QuestionUi, Map<String, Set<String>>, Map<String, String>) -> Unit,
+) {
+    var input by rememberSaveable { mutableStateOf("") }
+    var modelSheet by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    val liveReasoning = if (chat.running) chat.streamingReasoning else ""
+    val liveText = if (chat.running) chat.streamingText else ""
+    val typing = chat.running && chat.streamingText.isBlank() && chat.streamingReasoning.isBlank()
+    val extra = (if (typing) 1 else 0) +
+        approvals.size + questions.size + (if (chat.error != null) 1 else 0)
+    val contentItems = chat.turns.size + extra
+    // 尾部锚点：流式时滚到它才是「滚到底」，否则 item 顶部对齐会把新内容顶出屏幕。
+    val tailIndex = contentItems
+
+    // 只在用户没有向上翻看时才自动跟随底部，否则自动滚动会一直和手指抢。
+    var followTail by remember { mutableStateOf(true) }
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging) { if (dragging) followTail = false }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.canScrollForward }.collect { canScroll ->
+            if (!canScroll) followTail = true
+        }
+    }
+
+    // 新增条目和流式增量共用一条滚动路径：requestScrollToItem 在下一帧测量时才落地，
+    // 和内容长高发生在同一帧，不会出现「先长高、再跳一下」的闪；也不会打断正在进行的滚动。
+    LaunchedEffect(contentItems, chat.streamingText.length, chat.streamingReasoning.length) {
+        if (contentItems > 0 && followTail) listState.requestScrollToItem(tailIndex)
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            ChatTopBar(chat = chat, connection = connection, onBack = onBack)
+        },
+        bottomBar = {
+            ChatInputBar(
+                input = input,
+                onInputChange = { input = it },
+                selectedModel = selectedModel,
+                running = chat.running,
+                onModelClick = { modelSheet = true },
+                onSend = {
+                    val text = input.trim()
+                    if (text.isNotEmpty()) {
+                        input = ""
+                        onSend(text)
+                    }
+                },
+                onCancel = onCancel,
+            )
+        },
+    ) { padding ->
+        // 点正文（Markwon 的原生 TextView 会吃掉普通点击）也要能收起键盘：
+        // 在 Initial 阶段旁听事件，不消费，只区分「点击」和「滚动」。
+        val focusManager = LocalFocusManager.current
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .pointerInput(Unit) {
+                    val slop = viewConfiguration.touchSlop
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitPointerEvent(PointerEventPass.Initial)
+                                .changes.firstOrNull { it.changedToDown() } ?: continue
+                            val start = down.position
+                            var moved = false
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if ((change.position - start).getDistance() > slop) moved = true
+                                if (!change.pressed) break
+                            }
+                            if (!moved) focusManager.clearFocus()
+                        }
+                    }
+                },
+        ) {
+            when {
+                chat.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                chat.turns.isEmpty() && contentItems == 0 -> Greeting()
+                else -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    itemsIndexed(chat.turns, key = { _, turn -> turn.key }) { index, turn ->
+                        val isLast = index == chat.turns.lastIndex
+                        TurnBlock(
+                            turn = turn,
+                            liveReasoning = if (isLast) liveReasoning else "",
+                            liveText = if (isLast) liveText else "",
+                        )
+                    }
+                    if (typing) {
+                        item { TypingIndicator() }
+                    }
+                    items(approvals, key = { it.id }) { approval ->
+                        ApprovalCard(
+                            approval = approval,
+                            onAllow = { onApproval(approval.id, true) },
+                            onDeny = { onApproval(approval.id, false) },
+                        )
+                    }
+                    items(questions, key = { it.id }) { question ->
+                        QuestionCard(
+                            question = question,
+                            onSubmit = onQuestion,
+                        )
+                    }
+                    chat.error?.let { message ->
+                        item { ErrorCard(message) }
+                    }
+                    // 1dp 尾部锚点：只用于把列表滚到真正的最底部。
+                    item(key = "tail") { Spacer(Modifier.height(1.dp)) }
+                }
+            }
+        }
+    }
+
+    if (modelSheet) {
+        ModalBottomSheet(onDismissRequest = { modelSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("选择模型", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                if (models.isEmpty()) {
+                    Text("正在读取模型…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                        items(models, key = { "${it.provider}/${it.id}" }) { model ->
+                            val selected = model.provider == selectedModel?.provider && model.id == selectedModel?.id
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelectModel(model)
+                                        modelSheet = false
+                                    }
+                                    .padding(vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(model.label, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        model.provider,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        Icons.Outlined.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatTopBar(chat: ChatState, connection: ConnState, onBack: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Rounded.ArrowBack, contentDescription = "返回")
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = chat.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(connectionColor(connection)),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = connectionLabel(connection),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatInputBar(
+    input: String,
+    onInputChange: (String) -> Unit,
+    selectedModel: ModelInfo?,
+    running: Boolean,
+    onModelClick: () -> Unit,
+    onSend: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .imePadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            shadowElevation = 8.dp,
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                BasicTextField(
+                    value = input,
+                    onValueChange = onInputChange,
+                    textStyle = TextStyle(
+                        fontSize = 14.sp,
+                        lineHeight = 22.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    maxLines = 5,
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    decorationBox = { inner ->
+                        Box {
+                            if (input.isEmpty()) {
+                                Text(
+                                    text = "描述你的任务…",
+                                    fontSize = 14.sp,
+                                    lineHeight = 22.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onModelClick)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = selectedModel?.label ?: "模型",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 180.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (running) {
+                        FilledIconButton(
+                            onClick = onCancel,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            ),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Stop,
+                                contentDescription = "停止",
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else {
+                        FilledIconButton(
+                            onClick = onSend,
+                            enabled = input.isNotBlank(),
+                            modifier = Modifier.size(34.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                                disabledContentColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.6f),
+                            ),
+                        ) {
+                            Icon(
+                                Icons.Rounded.ArrowUpward,
+                                contentDescription = "发送",
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Greeting() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = "Hey，Landis",
+            fontSize = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "输入任务，Enter 发送",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun TurnBlock(turn: ChatTurn, liveReasoning: String, liveText: String) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (turn.user.isNotBlank()) UserBubble(turn.user)
+        if (turn.steps.isNotEmpty() || liveReasoning.isNotBlank()) {
+            ProcessSection(turn = turn, liveReasoning = liveReasoning)
+        }
+        if (turn.response.isNotBlank()) AssistantBubble(turn.response)
+        if (liveText.isNotBlank()) StreamingAssistantBubble(liveText)
+        turn.error?.let { ErrorCard(it) }
+        if (turn.endedAt != null) TurnFooter(turn)
+    }
+}
+
+/**
+ * 一轮的过程区：思考、旁白、工具调用都收在这里。
+ * 运行中默认展开，本轮结束后自动折叠，和电脑端一致。
+ */
+@Composable
+private fun ProcessSection(turn: ChatTurn, liveReasoning: String) {
+    var expanded by remember(turn.key, turn.endedAt) { mutableStateOf(turn.endedAt == null) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "过程",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = processMeta(turn),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier.padding(start = 20.dp, top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                turn.steps.forEachIndexed { index, step ->
+                    when (step) {
+                        is ChatStep.Reasoning -> ReasoningCard(
+                            text = step.text,
+                            streaming = false,
+                            cardKey = "${turn.key}-r$index",
+                        )
+                        is ChatStep.Narration -> NarrationRow(step.text)
+                        is ChatStep.Tool -> ToolCard(step.tool)
+                    }
+                }
+                if (liveReasoning.isNotBlank()) {
+                    ReasoningCard(
+                        text = liveReasoning,
+                        streaming = true,
+                        cardKey = "${turn.key}-live",
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 摘要里的「N 次调用 · Xs」：调用次数按 assistant 消息计，和桌面端一致。 */
+private fun processMeta(turn: ChatTurn): String {
+    val seconds = turn.durationMs?.let { (it / 1000.0).roundToLong() }
+    return if (seconds != null && seconds > 0) {
+        "${turn.calls} 次调用 · ${seconds}s"
+    } else {
+        "${turn.calls} 次调用"
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TurnFooter(turn: ChatTurn) {
+    val usage = turn.usage
+    val durationMs = turn.durationMs ?: 0L
+    val totalTokens = usage?.totalTokens ?: 0
+    val window = turn.contextWindow ?: 0
+    if (turn.changes.isEmpty() && durationMs <= 0 && totalTokens <= 0 && window <= 0) return
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (turn.changes.isNotEmpty()) ChangesCard(turn.changes)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (durationMs > 0) {
+                StatChip(formatDuration(durationMs)) {
+                    Icon(
+                        Icons.Outlined.Schedule,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+            if (usage != null && totalTokens > 0) {
+                StatChip(tokenLabel(usage))
+            }
+            if (usage != null && usage.outputTokens > 0 && durationMs >= 300) {
+                val speed = (usage.outputTokens / (durationMs / 1000.0)).roundToInt()
+                StatChip("$speed tok/s")
+            }
+            if (window > 0 && totalTokens > 0) {
+                ContextRing(percent = totalTokens.toFloat() / window * 100f)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatChip(text: String, icon: (@Composable () -> Unit)? = null) {
+    Row(
+        modifier = Modifier
+            .height(22.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            icon()
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 上下文占用环：正常蓝、60% 以上橙、85% 以上红。 */
+@Composable
+private fun ContextRing(percent: Float) {
+    val clamped = percent.coerceIn(0f, 100f)
+    val color = when {
+        clamped >= 85f -> Color(0xFFEF5350)
+        clamped >= 60f -> Color(0xFFF0A94C)
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val track = MaterialTheme.colorScheme.outline
+    Row(
+        modifier = Modifier
+            .height(22.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(start = 5.dp, end = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(modifier = Modifier.size(14.dp)) {
+            val stroke = 2.4.dp.toPx()
+            val radius = (size.minDimension - stroke) / 2f
+            drawCircle(color = track, radius = radius, style = Stroke(stroke))
+            if (clamped > 0f) {
+                drawArc(
+                    color = color,
+                    startAngle = -90f,
+                    sweepAngle = 360f * clamped / 100f,
+                    useCenter = false,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                    topLeft = Offset((size.width - radius * 2) / 2f, (size.height - radius * 2) / 2f),
+                    size = Size(radius * 2, radius * 2),
+                )
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = "${clamped.roundToInt()}%",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** 本轮改动：默认折叠成一行，展开后逐个文件列出增删行数。 */
+@Composable
+private fun ChangesCard(changes: List<FileChange>) {
+    var expanded by remember { mutableStateOf(false) }
+    val withStats = changes.filter { it.added != null || it.removed != null }
+    val totalAdded = withStats.sumOf { it.added ?: 0 }
+    val totalRemoved = withStats.sumOf { it.removed ?: 0 }
+    val shape = RoundedCornerShape(12.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .border(1.dp, MaterialTheme.colorScheme.outline, shape),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = "${changes.size} 个文件已更改",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.weight(1f))
+            if (withStats.isNotEmpty()) {
+                Text("+$totalAdded", fontSize = 12.sp, color = Color(0xFF3FB950))
+                Spacer(Modifier.width(8.dp))
+                Text("-$totalRemoved", fontSize = 12.sp, color = Color(0xFFF85149))
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(16.dp)
+                        .background(MaterialTheme.colorScheme.outline),
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Icon(
+                if (expanded) Icons.Outlined.Close else Icons.Outlined.UnfoldMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        if (expanded) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            for (change in changes) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = changeName(change.path),
+                        fontSize = 12.5.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = change.path,
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (change.added != null || change.removed != null) {
+                        change.added?.let {
+                            Spacer(Modifier.width(6.dp))
+                            Text("+$it", fontSize = 11.5.sp, color = Color(0xFF3FB950))
+                        }
+                        change.removed?.let {
+                            Spacer(Modifier.width(6.dp))
+                            Text("-$it", fontSize = 11.5.sp, color = Color(0xFFF85149))
+                        }
+                    } else {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (change.created) "新增" else "已修改",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun changeName(path: String): String =
+    path.split('/', '\\').lastOrNull { it.isNotBlank() } ?: path
+
+private fun formatTokens(value: Int): String = when {
+    value >= 1_000_000 -> String.format(Locale.US, "%.1fM", value / 1_000_000.0)
+    value >= 1000 -> String.format(Locale.US, "%.1fk", value / 1000.0)
+    else -> value.toString()
+}
+
+private fun formatDuration(ms: Long): String {
+    val seconds = ms / 1000.0
+    return when {
+        seconds < 1 -> "${ms.coerceAtLeast(1)}ms"
+        seconds < 10 -> String.format(Locale.US, "%.1fs", seconds)
+        else -> "${seconds.roundToLong()}s"
+    }
+}
+
+private fun tokenLabel(usage: TurnUsage): String {
+    val parts = buildList {
+        if (usage.promptTokens > 0) add("↑${formatTokens(usage.promptTokens)}")
+        if (usage.outputTokens > 0) add("↓${formatTokens(usage.outputTokens)}")
+    }
+    return parts.joinToString(" ")
+}
+
+@Composable
+private fun NarrationRow(text: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.outline),
+        )
+        Spacer(Modifier.width(8.dp))
+        MarkdownText(
+            markdown = text,
+            modifier = Modifier.weight(1f),
+            textColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb(),
+            textSizeSp = 13f,
+        )
+    }
+}
+
+@Composable
+private fun UserBubble(text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.widthIn(max = 320.dp),
+        ) {
+            Text(
+                text = text,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                style = TextStyle(fontSize = 14.sp, lineHeight = 22.sp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistantBubble(text: String) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        BrandHeader()
+        Spacer(Modifier.height(4.dp))
+        MarkdownText(
+            markdown = text,
+            modifier = Modifier.fillMaxWidth(),
+            textColor = MaterialTheme.colorScheme.onSurface.toArgb(),
+        )
+    }
+}
+
+/**
+ * 流式正文：用 Compose 文本而不是 Markwon。
+ * Markwon 每次渲染都会整段重排，逐 token 调用会让整屏不停闪；文本模型则只做增量排版，
+ * 滚到底时视觉是连续生长的。落盘后由 AssistantBubble 接管，做一次 Markdown 格式化。
+ */
+@Composable
+private fun StreamingAssistantBubble(text: String) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        BrandHeader()
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = text,
+            modifier = Modifier.fillMaxWidth(),
+            style = TextStyle(
+                fontSize = 14.sp,
+                lineHeight = 22.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun BrandHeader() {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Image(
+            painter = painterResource(R.drawable.sigma_logo),
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = "SIGMA",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 1.2.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ReasoningCard(text: String, streaming: Boolean, cardKey: Any) {
+    // 展开状态要绑在稳定标识上：用正文当 key 会在流式时被重置，点开立刻就收回。
+    var expanded by remember(cardKey) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+    ) {
+        Row(
+            modifier = Modifier.padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (streaming) "思考中" else "思考",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = text.replace("\n", " ").trim(),
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (expanded) {
+            MarkdownText(
+                markdown = text,
+                modifier = Modifier.padding(start = 20.dp, top = 4.dp),
+                textColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb(),
+                textSizeSp = 12.5f,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolCard(tool: ChatTool) {
+    var expanded by remember(tool.callId) { mutableStateOf(false) }
+    val failed = tool.status == ToolStatus.Failed
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ToolState(tool.status)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = toolTitle(tool.name),
+                fontSize = 12.5.sp,
+                color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        if (tool.changes.isNotEmpty()) {
+            Column(
+                modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                for (change in tool.changes) ToolChangeRow(change)
+            }
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier.padding(start = 20.dp, top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (tool.args.isNotBlank()) ToolSection("参数", tool.args, false)
+                if (tool.output.isNotBlank()) {
+                    ToolSection(if (failed) "错误" else "输出", tool.output, failed)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolChangeRow(change: FileChange) {
+    val name = changeName(change.path)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (name != change.path) {
+            Text(
+                text = name,
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text = change.path,
+            fontSize = 11.5.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        change.added?.let {
+            Spacer(Modifier.width(6.dp))
+            Text("+$it", fontSize = 11.5.sp, color = Color(0xFF3FB950))
+        }
+        change.removed?.let {
+            Spacer(Modifier.width(6.dp))
+            Text("-$it", fontSize = 11.5.sp, color = Color(0xFFF85149))
+        }
+    }
+}
+
+@Composable
+private fun ToolState(status: ToolStatus) {
+    when (status) {
+        ToolStatus.Running -> CircularProgressIndicator(
+            modifier = Modifier.size(12.dp),
+            strokeWidth = 1.5.dp,
+        )
+        ToolStatus.Done -> Icon(
+            Icons.Outlined.CheckCircle,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp),
+        )
+        ToolStatus.Failed -> Icon(
+            Icons.Outlined.ErrorOutline,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(14.dp),
+        )
+    }
+}
+
+@Composable
+private fun ToolSection(label: String, content: String, isError: Boolean) {
+    Column {
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = content,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.5.sp,
+            lineHeight = 20.sp,
+            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            maxLines = 30,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ApprovalCard(approval: ApprovalUi, onAllow: () -> Unit, onDeny: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("需要确认", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text(approval.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            approval.detail?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+            }
+            approval.reason?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDeny, modifier = Modifier.weight(1f)) { Text("拒绝") }
+                Button(onClick = onAllow, modifier = Modifier.weight(1f)) { Text("允许一次") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuestionCard(
+    question: QuestionUi,
+    onSubmit: (QuestionUi, Map<String, Set<String>>, Map<String, String>) -> Unit,
+) {
+    var selections by remember(question.id) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
+    var customs by remember(question.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("需要你的确认", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            for (item in question.questions) {
+                item.header?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(item.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                item.detail?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (item.options.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (option in item.options) {
+                            val selected = selections[item.id]?.contains(option.label) == true
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    val current = selections[item.id].orEmpty()
+                                    val next = if (item.multiSelect) {
+                                        if (selected) current - option.label else current + option.label
+                                    } else {
+                                        setOf(option.label)
+                                    }
+                                    selections = selections + (item.id to next)
+                                },
+                                label = { Text(option.label) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            option.description?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = customs[item.id].orEmpty(),
+                    onValueChange = { customs = customs + (item.id to it) },
+                    label = { Text(if (item.options.isEmpty()) "回答" else "补充说明（可选）") },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3,
+                )
+            }
+            Button(
+                onClick = { onSubmit(question, selections, customs) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("提交")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TypingIndicator() {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+        Spacer(Modifier.width(8.dp))
+        Text("正在思考…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun ErrorCard(message: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0x1FE8463A))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Outlined.ErrorOutline,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = message,
+            fontSize = 13.sp,
+            lineHeight = 20.sp,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+}
+
+@Composable
+private fun connectionColor(connection: ConnState): Color = when (connection) {
+    is ConnState.Connected -> Color(0xFF22A06B)
+    is ConnState.Connecting, is ConnState.Reconnecting -> Color(0xFFE6A23C)
+    is ConnState.Failed -> MaterialTheme.colorScheme.error
+    ConnState.Disconnected -> Color(0xFF9A9AA3)
+}
+
+private fun connectionLabel(connection: ConnState): String = when (connection) {
+    is ConnState.Connected -> "已连接"
+    is ConnState.Connecting -> "连接中"
+    is ConnState.Reconnecting -> "重连中"
+    is ConnState.Failed -> "连接失败"
+    ConnState.Disconnected -> "未连接"
+}

@@ -1,0 +1,924 @@
+import { randomBytes } from 'node:crypto'
+import { basename, join, resolve } from 'node:path'
+import type {
+  Agent,
+  ApprovalBroker,
+  Context,
+  JsonSchema,
+  KernelPaths,
+  LlmRouter,
+  PluginRpcRegistry,
+  SessionEvent,
+  SessionStore,
+  ToolRegistry,
+  UserQuestionBroker,
+  UserQuestionReply,
+} from '@sigma-plus/core'
+import { AgentBridge, SessionBusyError, type AgentRuntimeEvent, type WorkspaceService } from './agent-bridge.ts'
+import type { EventBus } from '@sigma-plus/core'
+import { countConversationMessages, replayMessages } from '@sigma-plus/core'
+import type { AuthResult, DispatchContext, PairOutcome } from './client-session.ts'
+import { RemoteError, errorMessage } from './errors.ts'
+import { RemoteHub } from './hub.ts'
+import { RelayClient, type RelayStatus } from './relay-client.ts'
+import { RemoteServer } from './server.ts'
+import { RemoteStateStore } from './store.ts'
+import {
+  ERROR_CODE,
+  HOST_NAME,
+  METHOD,
+  PROTOCOL_VERSION,
+  TOPIC,
+  isRecord,
+  readString,
+  type PairingCodeInfo,
+  type PairingInfo,
+  type RemoteDeviceInfo,
+  type RemoteRelayStatus,
+  type RemoteStatus,
+  type ActiveRunInfo,
+  type WorkspaceBridge,
+  type WorkspaceInfo,
+  type FileEntryInfo,
+  type BrowseInfo,
+  type SettingsSnapshot,
+} from './protocol.ts'
+import { tokenMatches } from './token.ts'
+
+export interface RemoteAccessConfig {
+  autoStart?: boolean
+  host?: string
+  port?: number
+  token?: string
+  relayUrl?: string
+  hostKey?: string
+}
+
+export const Config: JsonSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    autoStart: {
+      type: 'boolean',
+      default: true,
+      title: '启动时自动开启',
+      description: '插件加载后自动启动本地 WebSocket 网关；只监听本机地址时是安全的',
+    },
+    host: {
+      type: 'string',
+      default: '127.0.0.1',
+      title: '监听地址',
+      description: '默认只监听本机；局域网试验时可改为 0.0.0.0，并确保令牌不泄露',
+    },
+    port: {
+      type: 'integer',
+      minimum: 0,
+      default: 17890,
+      title: '监听端口',
+      description: '0 表示由系统分配随机端口，实际端口会写入 remote/state.json',
+    },
+    token: {
+      type: 'string',
+      default: '',
+      title: '访问令牌',
+      description: '留空时首次启动自动生成并保存到 remote/state.json',
+    },
+    relayUrl: {
+      type: 'string',
+      default: '',
+      title: '中转地址',
+      description: '例如 wss://relay.example.com；留空表示不连接中转',
+    },
+    hostKey: {
+      type: 'string',
+      default: '',
+      title: '中转主机密钥',
+      description: '与中转服务 RELAY_HOST_KEY 保持一致；不要泄露',
+    },
+  },
+}
+
+export const inject = [
+  'agent',
+  'session',
+  'llm',
+  'approval',
+  'questions',
+  'workspace',
+  'events',
+  'paths',
+  'rpc',
+]
+
+interface SessionSummary {
+  id: string
+  title: string
+  updatedAt: string
+  /** 电脑端按自己的时区格式化好的展示时间，手机直接显示，不再自行换算。 */
+  updatedAtLabel: string
+  messageCount: number
+  /** 正在运行 / 最近一轮完成 / 中断 / 失败：由运行登记与持久事件共同决定。 */
+  status: SessionTurnStatus
+  model?: string
+  provider?: string
+}
+
+type SessionTurnStatus = 'running' | 'completed' | 'interrupted' | 'failed'
+
+export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<void> {
+  const paths = ctx.require<KernelPaths>('paths')
+  const sessions = ctx.require<SessionStore>('session')
+  const llm = ctx.require<LlmRouter>('llm')
+  const approval = ctx.require<ApprovalBroker>('approval')
+  const questions = ctx.require<UserQuestionBroker>('questions')
+  const workspace = ctx.require<WorkspaceService>('workspace')
+  const events = ctx.require<EventBus>('events')
+  const rpc = ctx.require<PluginRpcRegistry>('rpc')
+  const agent = ctx.require<Agent>('agent')
+  const logger = ctx.logger
+
+  const store = new RemoteStateStore(join(paths.homeDir, 'remote', 'state.json'))
+  await store.load()
+
+  const hub = new RemoteHub()
+  const bridge = new AgentBridge(hub, workspace, logger)
+  bridge.bind(agent)
+
+  const syncAgent = (): void => {
+    const current = ctx.get<Agent>('agent')
+    if (current) bridge.bind(current)
+    else bridge.unbind()
+  }
+  const offService = ctx.onServiceChange(syncAgent)
+  ctx.effect(() => () => {
+    offService.dispose()
+    bridge.unbind()
+  })
+
+  const offApprovalRequest = approval.onRequest((request) => {
+    hub.publish(TOPIC.approvalRequest, request)
+  })
+  const offApprovalSettled = approval.events.on('approval/settled', (payload) => {
+    hub.publish(TOPIC.approvalSettled, payload)
+  })
+  const offQuestionRequest = questions.onRequest((request) => {
+    hub.publish(TOPIC.questionRequest, request)
+  })
+  const offQuestionPending = questions.onPending((request) => {
+    hub.publish(TOPIC.questionPending, request)
+  })
+  const offQuestionSettled = questions.onSettled((result) => {
+    hub.publish(TOPIC.questionSettled, result)
+  })
+  ctx.effect(() => () => {
+    offApprovalRequest.dispose()
+    offApprovalSettled.dispose()
+    offQuestionRequest.dispose()
+    offQuestionPending.dispose()
+    offQuestionSettled.dispose()
+  })
+
+  // 工作区（目标文件夹）变化：任何一端改的，另一端都要立刻看到。
+  const offWorkspaceChanged = events.on<WorkspaceInfo>(TOPIC.workspaceChanged, (payload) => {
+    hub.publish(TOPIC.workspaceChanged, payload)
+  })
+  ctx.effect(() => () => offWorkspaceChanged.dispose())
+
+  let server: RemoteServer | undefined
+  let lastError: string | undefined
+  let relay: RelayClient | undefined
+  let relayError: string | undefined
+  const relayUrl = config.relayUrl?.trim() || ''
+  const hostKey = config.hostKey?.trim() || ''
+  const PAIRING_TTL_MS = 5 * 60_000
+  const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  let activePairing: { code: string; expiresAt: number } | undefined
+
+  const onClientAuth = (client: {
+    name: string
+    platform: string
+    connectedAt: string
+    deviceId?: string
+  }): void => {
+    const suffix = client.deviceId ? ` [${client.deviceId}]` : ''
+    logger.info(`远程客户端已连接: ${client.name} (${client.platform})${suffix}`)
+  }
+
+  const relayState = (): RemoteRelayStatus => {
+    const live: RelayStatus | undefined = relay?.status()
+    if (live) return live
+    return {
+      enabled: Boolean(relayUrl),
+      url: relayUrl,
+      hostId: store.state.hostId,
+      connected: false,
+      ...(relayError ? { lastError: relayError } : {}),
+    }
+  }
+
+  const configuredHost = (): string => config.host?.trim() || '127.0.0.1'
+  const configuredPort = (): number => (
+    typeof config.port === 'number' && Number.isInteger(config.port) && config.port >= 0
+      ? config.port
+      : 17890
+  )
+  const effectiveToken = (): string => config.token?.trim() || store.token
+
+  function normalizePairingCode(value: string): string {
+    return value.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+  }
+
+  function generatePairingCode(): string {
+    const bytes = randomBytes(12)
+    let raw = ''
+    for (const byte of bytes) raw += PAIRING_ALPHABET.charAt(byte % PAIRING_ALPHABET.length)
+    return raw.replace(/(.{4})(?=.)/g, '$1-')
+  }
+
+  function pairingPayload(code: string): string {
+    const params = new URLSearchParams({
+      v: String(PROTOCOL_VERSION),
+      host: store.state.hostId,
+      code: normalizePairingCode(code),
+    })
+    if (relayUrl) params.set('relay', relayUrl)
+    return `sigma-remote://pair?${params.toString()}`
+  }
+
+  /** 电脑端主令牌拥有管理权限；设备令牌只能使用会话与对话能力。 */
+  function verifyToken(token: string): AuthResult | undefined {
+    if (token && tokenMatches(effectiveToken(), token)) {
+      return { name: 'desktop', platform: 'host', host: true }
+    }
+    const device = store.findDeviceByToken(token)
+    if (!device) return undefined
+    return {
+      name: device.name,
+      platform: device.platform ?? 'android',
+      deviceId: device.id,
+    }
+  }
+
+  function createPairingCode(): PairingCodeInfo {
+    const code = generatePairingCode()
+    const expiresAt = Date.now() + PAIRING_TTL_MS
+    activePairing = { code, expiresAt }
+    return {
+      code,
+      expiresAt: new Date(expiresAt).toISOString(),
+      payload: pairingPayload(code),
+      ...(relayUrl ? { relayUrl } : {}),
+      hostId: store.state.hostId,
+      protocolVersion: PROTOCOL_VERSION,
+    }
+  }
+
+  async function pairDevice(
+    code: string,
+    client: { name?: string; platform?: string; version?: string },
+  ): Promise<PairOutcome> {
+    const active = activePairing
+    if (
+      !active
+      || Date.now() > active.expiresAt
+      || normalizePairingCode(active.code) !== normalizePairingCode(code)
+    ) {
+      throw new RemoteError(ERROR_CODE.unauthorized, '配对码无效或已过期')
+    }
+    const name = client.name?.trim() || 'Android 设备'
+    const platform = client.platform?.trim() || 'android'
+    const { device, token } = await store.createDevice({ name, platform })
+    activePairing = undefined
+    logger.info(`设备配对成功: ${name} (${device.id})`)
+    return { deviceId: device.id, deviceToken: token, name, platform }
+  }
+
+  function listDevices(): RemoteDeviceInfo[] {
+    return store.devices().map((device) => ({
+      id: device.id,
+      name: device.name,
+      ...(device.platform ? { platform: device.platform } : {}),
+      createdAt: device.createdAt,
+      ...(device.lastSeenAt ? { lastSeenAt: device.lastSeenAt } : {}),
+      revoked: device.revoked === true,
+    }))
+  }
+
+  function markDeviceSeen(deviceId: string): void {
+    void store.touchDevice(deviceId).catch((error) => {
+      logger.warn('更新设备在线时间失败', error)
+    })
+  }
+
+  async function revokeDevice(params: unknown): Promise<unknown> {
+    const data = isRecord(params) ? params : {}
+    const id = readString(data.id)
+    if (!id) throw new RemoteError(ERROR_CODE.badRequest, '缺少设备 id')
+    const revoked = await store.revokeDevice(id)
+    if (revoked) hub.closeDevice(id)
+    return { ok: revoked }
+  }
+
+  function status(): RemoteStatus {
+    return {
+      running: server?.running === true,
+      host: server?.host ?? configuredHost(),
+      port: server?.port ?? configuredPort(),
+      protocolVersion: PROTOCOL_VERSION,
+      tokenConfigured: effectiveToken().length > 0,
+      clients: hub.size,
+      activeRuns: bridge.activeRuns(),
+      relay: relayState(),
+      ...(lastError ? { lastError } : {}),
+    }
+  }
+
+  function pairingInfo(): PairingInfo {
+    const host = (server?.host ?? configuredHost()) === '0.0.0.0'
+      ? '127.0.0.1'
+      : (server?.host ?? configuredHost())
+    const port = server?.port ?? (store.state.port > 0 ? store.state.port : configuredPort())
+    return {
+      host,
+      port,
+      url: `ws://${host}:${port}/ws`,
+      token: effectiveToken(),
+      protocolVersion: PROTOCOL_VERSION,
+      relay: relayState(),
+    }
+  }
+
+  async function startServer(): Promise<RemoteStatus> {
+    if (server?.running) return status()
+    const instance = new RemoteServer({
+      host: configuredHost(),
+      port: configuredPort(),
+      verifyToken,
+      hub,
+      dispatch,
+      logger,
+      hostInfo: { name: HOST_NAME, version: '0.1.0', platform: process.platform },
+      capabilities: ['stream', 'sessions', 'models', 'approvals', 'questions', 'pairing', 'devices'],
+      onPair: pairDevice,
+      onDeviceSeen: markDeviceSeen,
+      onAuth: onClientAuth,
+    })
+    try {
+      const handle = await instance.start()
+      await store.setEndpoint(configuredHost(), handle.port)
+      server = instance
+      lastError = undefined
+      return status()
+    } catch (error) {
+      lastError = errorMessage(error)
+      try {
+        await instance.stop()
+      } catch {
+        // 启动失败时关闭残留监听；原始错误更重要。
+      }
+      if (server === instance) server = undefined
+      throw new RemoteError(ERROR_CODE.internal, `启动网关失败: ${lastError}`)
+    }
+  }
+
+  async function stopServer(): Promise<RemoteStatus> {
+    const current = server
+    server = undefined
+    if (current) {
+      try {
+        await current.stop()
+      } catch (error) {
+        lastError = errorMessage(error)
+      }
+    }
+    return status()
+  }
+
+  const HOST_ONLY_METHODS = new Set<string>([
+    METHOD.start,
+    METHOD.stop,
+    METHOD.pairingInfo,
+    METHOD.pairingCreate,
+    METHOD.pairingDevices,
+    METHOD.pairingRevoke,
+  ])
+
+  async function dispatch(
+    method: string,
+    params: unknown,
+    context: DispatchContext,
+  ): Promise<unknown> {
+    if (HOST_ONLY_METHODS.has(method) && !context.host) {
+      throw new RemoteError(ERROR_CODE.unauthorized, '该操作仅限电脑端')
+    }
+
+    switch (method) {
+      case METHOD.status:
+        return status()
+      case METHOD.start:
+        return startServer()
+      case METHOD.stop:
+        return stopServer()
+      case METHOD.pairingInfo:
+        return pairingInfo()
+      case METHOD.pairingCreate:
+        return createPairingCode()
+      case METHOD.pairingDevices:
+        return { items: listDevices() }
+      case METHOD.pairingRevoke:
+        return revokeDevice(params)
+      case METHOD.modelsList:
+        return llm.listModels()
+      case METHOD.sessionsList:
+        return listSessions(sessions, workspace, params, bridge.activeRuns())
+      case METHOD.sessionsRead:
+        return readSession(sessions, params)
+      case METHOD.sessionsDelete:
+        return deleteSession(sessions, hub, params)
+      case METHOD.workspaceState:
+        return currentWorkspace(ctx, workspace)
+      case METHOD.workspaceSelect:
+        return requireWorkspaceBridge(ctx).select(requireDirectoryParam(params))
+      case METHOD.workspaceAddExtra:
+        return requireWorkspaceBridge(ctx).addExtra(requireDirectoryParam(params))
+      case METHOD.workspaceRemoveExtra:
+        return requireWorkspaceBridge(ctx).removeExtra(requireDirectoryParam(params))
+      case METHOD.fsList:
+        return { entries: await requireWorkspaceBridge(ctx).listDir(directoryParam(params)) }
+      case METHOD.fsBrowse:
+        return requireWorkspaceBridge(ctx).browse(directoryParam(params))
+      case METHOD.settingsData:
+        return settingsSnapshot(ctx, workspace, rpc)
+      case METHOD.agentRun:
+        return runAgent(bridge, sessions, params)
+      case METHOD.agentCancel:
+        return cancelRun(bridge, params)
+      case METHOD.agentActive:
+        return bridge.activeRuns()
+      case METHOD.agentSubscribe:
+        return subscribeAgentEvents(bridge, events, params)
+      case METHOD.approvalsList:
+        return approval.pending()
+      case METHOD.approvalsAnswer:
+        return answerApproval(approval, params)
+      case METHOD.questionsList:
+        return questions.pending()
+      case METHOD.questionsAnswer:
+        return answerQuestion(questions, params)
+      default:
+        throw new RemoteError(ERROR_CODE.unknownMethod, `未知方法: ${method}`)
+    }
+  }
+
+  const register = (operation: string, description: string): void => {
+    ctx.effect(() => rpc.register(ctx, operation, {
+      description,
+      execute: (payload: unknown) => dispatch(operation, payload, { host: true }),
+    }))
+  }
+
+  register(METHOD.status, '查看远程访问网关状态')
+  register(METHOD.start, '启动远程访问网关')
+  register(METHOD.stop, '停止远程访问网关')
+  register(METHOD.pairingInfo, '读取配对信息与访问令牌')
+  register(METHOD.pairingCreate, '生成一次性配对码')
+  register(METHOD.pairingDevices, '列出已配对设备')
+  register(METHOD.pairingRevoke, '吊销已配对设备')
+  register(METHOD.modelsList, '列出可用模型')
+  register(METHOD.sessionsList, '列出当前工作区的会话')
+  register(METHOD.sessionsRead, '读取一个会话的完整事件')
+  register(METHOD.sessionsDelete, '删除会话并通知所有已连接设备')
+  register(METHOD.workspaceState, '读取当前目标文件夹与附加目录')
+  register(METHOD.workspaceSelect, '切换目标文件夹（与电脑端同步）')
+  register(METHOD.workspaceAddExtra, '添加附加目录')
+  register(METHOD.workspaceRemoveExtra, '移除附加目录')
+  register(METHOD.fsList, '列出一个工作区目录的内容')
+  register(METHOD.fsBrowse, '在电脑上浏览目录，用于选择目标文件夹')
+  register(METHOD.settingsData, '读取技能 / MCP / 内核工具的只读快照')
+  register(METHOD.agentRun, '发起或续写一轮对话')
+  register(METHOD.agentCancel, '中止一轮远程对话')
+  register(METHOD.agentActive, '查看正在运行的对话')
+  register(METHOD.agentSubscribe, '订阅电脑与手机共享的实时运行事件')
+  register(METHOD.approvalsList, '列出等待中的审批')
+  register(METHOD.approvalsAnswer, '回答一次审批')
+  register(METHOD.questionsList, '列出等待中的提问')
+  register(METHOD.questionsAnswer, '回答一次提问')
+
+  ctx.effect(() => () => {
+    void stopServer()
+    relay?.stop()
+  })
+
+  if (relayUrl) {
+    if (!hostKey) {
+      relayError = '已配置中转地址但缺少 hostKey'
+      logger.warn(relayError)
+    } else {
+      relay = new RelayClient({
+        relayUrl,
+        hostId: store.state.hostId,
+        hostKey,
+        verifyToken,
+        hub,
+        dispatch,
+        logger,
+        host: { name: HOST_NAME, version: '0.1.0', platform: process.platform },
+        capabilities: ['stream', 'sessions', 'models', 'approvals', 'questions', 'pairing', 'devices'],
+        onPair: pairDevice,
+        onDeviceSeen: markDeviceSeen,
+        onAuth: onClientAuth,
+        onStatus: (relayStatus) => {
+          relayError = relayStatus.lastError
+          void store.setRelay(relayUrl, relayStatus.connected).catch((error) => {
+            logger.warn('保存中转状态失败', error)
+          })
+        },
+      })
+      relay.start()
+      await store.setRelay(relayUrl, false)
+    }
+  }
+
+  if (config.autoStart !== false) {
+    try {
+      await startServer()
+    } catch (error) {
+      lastError = errorMessage(error)
+      logger.error('远程访问网关自动启动失败', errorMessage(error))
+    }
+  }
+
+  logger.info(`远程访问插件已就绪，状态文件: ${store.file}`)
+}
+
+async function runAgent(
+  bridge: AgentBridge,
+  sessions: SessionStore,
+  params: unknown,
+): Promise<unknown> {
+  const data = isRecord(params) ? params : {}
+  const prompt = typeof data.prompt === 'string' ? data.prompt.trim() : ''
+  if (!prompt) throw new RemoteError(ERROR_CODE.badRequest, '缺少 prompt')
+
+  const sessionId = readString(data.sessionId)
+  if (sessionId) {
+    assertSessionId(sessionId)
+    const events = await sessions.read(sessionId)
+    if (events.length === 0) throw new RemoteError(ERROR_CODE.notFound, '会话不存在')
+  }
+
+  const runId = readString(data.runId)
+  const provider = readString(data.provider)
+  const model = readString(data.model)
+  const reasoning = readString(data.reasoning)
+
+  try {
+    const result = await bridge.runRemote({
+      ...(runId ? { runId } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      prompt,
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(reasoning ? { reasoning } : {}),
+    })
+    return {
+      runId: result.runId,
+      sessionId: result.sessionId,
+      text: result.text,
+      stopReason: result.stopReason,
+      ...(result.usage ? { usage: result.usage } : {}),
+      ...(result.failure ? { failure: result.failure } : {}),
+    }
+  } catch (error) {
+    if (error instanceof SessionBusyError) {
+      throw new RemoteError(ERROR_CODE.sessionBusy, error.message)
+    }
+    throw new RemoteError(ERROR_CODE.agentFailed, errorMessage(error))
+  }
+}
+
+/** 宿主通过插件 RPC 接入同一个事件源，避免为桌面复制一套 Agent 业务。 */
+function subscribeAgentEvents(bridge: AgentBridge, events: EventBus, params: unknown): { active: ActiveRunInfo[] } {
+  const data = isRecord(params) ? params : {}
+  const subscribe = data.subscribe === true
+  if (subscribe) {
+    bridge.setListener((event: AgentRuntimeEvent) => {
+      events.emit('remote-access/agent', event)
+    })
+  } else {
+    bridge.setListener(undefined)
+  }
+  return { active: bridge.activeRuns() }
+}
+
+function cancelRun(bridge: AgentBridge, params: unknown): unknown {
+  const data = isRecord(params) ? params : {}
+  const runId = readString(data.runId)
+  if (!runId) throw new RemoteError(ERROR_CODE.badRequest, '缺少 runId')
+  return { cancelled: bridge.cancel(runId) }
+}
+
+function answerApproval(approval: ApprovalBroker, params: unknown): unknown {
+  const data = isRecord(params) ? params : {}
+  const id = readString(data.id)
+  if (!id || typeof data.allow !== 'boolean') {
+    throw new RemoteError(ERROR_CODE.badRequest, '缺少审批 id 或 allow')
+  }
+  approval.settle(id, data.allow ? 'allowed-once' : 'rejected')
+  return { ok: true }
+}
+
+function answerQuestion(questions: UserQuestionBroker, params: unknown): unknown {
+  const data = isRecord(params) ? params : {}
+  const requestId = readString(data.requestId)
+  const reply = parseQuestionReply(data.reply)
+  if (!requestId || !reply) {
+    throw new RemoteError(ERROR_CODE.badRequest, '缺少 requestId 或回答格式不合法')
+  }
+  try {
+    return { ok: questions.answer(requestId, reply) }
+  } catch (error) {
+    throw new RemoteError(ERROR_CODE.badRequest, errorMessage(error))
+  }
+}
+
+function parseQuestionReply(value: unknown): UserQuestionReply | undefined {
+  if (!isRecord(value)) return undefined
+  if (value.cancelled === true) return { cancelled: true }
+  if (!Array.isArray(value.answers)) return undefined
+  const answers: Array<{ id: string; selected: string[]; custom?: string }> = []
+  for (const row of value.answers) {
+    if (!isRecord(row)) return undefined
+    const id = typeof row.id === 'string' ? row.id : ''
+    if (!id || !Array.isArray(row.selected)) return undefined
+    const selected = row.selected.filter((item): item is string => typeof item === 'string')
+    if (selected.length !== row.selected.length) return undefined
+    answers.push({
+      id,
+      selected,
+      ...(typeof row.custom === 'string' ? { custom: row.custom } : {}),
+    })
+  }
+  return { answers }
+}
+
+async function listSessions(
+  sessions: SessionStore,
+  workspace: WorkspaceService,
+  params: unknown,
+  activeRuns: readonly ActiveRunInfo[] = [],
+): Promise<{ items: SessionSummary[]; total: number }> {
+  const data = isRecord(params) ? params : {}
+  const limit = clampInt(data.limit, 50, 1, 100)
+  const offset = clampInt(data.offset, 0, 0, 10_000)
+  const roots = workspace.roots().map(pathKey)
+  const runningSessions = new Set(activeRuns.map((run) => run.sessionId).filter(Boolean))
+  const ids = await sessions.list()
+  const items: SessionSummary[] = []
+
+  for (const id of ids.slice(0, 400)) {
+    let events: SessionEvent[]
+    try {
+      events = await sessions.read(id)
+    } catch {
+      continue
+    }
+    if (events.length === 0) continue
+    const meta = sessionMeta(events)
+    if (!meta) continue
+    const cwd = meta.cwd
+    if (typeof cwd !== 'string' || !cwd) continue
+    if (!roots.some((root) => pathKey(cwd) === root)) continue
+    if (typeof meta.parentSessionId === 'string' && meta.parentSessionId) continue
+    const last = events[events.length - 1]
+    const updatedAt = last?.ts ?? events[0]?.ts ?? new Date().toISOString()
+    items.push({
+      id,
+      title: sessionTitle(events),
+      updatedAt,
+      updatedAtLabel: formatSessionTime(updatedAt),
+      messageCount: countMessages(events),
+      status: runningSessions.has(id) ? 'running' : sessionTurnStatus(events),
+      ...(typeof meta.model === 'string' ? { model: meta.model } : {}),
+      ...(typeof meta.provider === 'string' ? { provider: meta.provider } : {}),
+    })
+  }
+
+  items.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+  return { items: items.slice(offset, offset + limit), total: items.length }
+}
+
+async function readSession(sessions: SessionStore, params: unknown): Promise<unknown> {
+  const data = isRecord(params) ? params : {}
+  const id = readString(data.sessionId)
+  if (!id) throw new RemoteError(ERROR_CODE.badRequest, '缺少 sessionId')
+  assertSessionId(id)
+  const events = await sessions.read(id)
+  if (events.length === 0) throw new RemoteError(ERROR_CODE.notFound, '会话不存在')
+  return { id, events }
+}
+
+/** 删除会话后广播：任何一端删的，另一端列表都要立刻同步。 */
+async function deleteSession(
+  sessions: SessionStore,
+  hub: RemoteHub,
+  params: unknown,
+): Promise<{ ok: boolean; id: string }> {
+  const data = isRecord(params) ? params : {}
+  const id = readString(data.sessionId) ?? readString(data.id)
+  if (!id) throw new RemoteError(ERROR_CODE.badRequest, '缺少 sessionId')
+  assertSessionId(id)
+  await sessions.remove(id)
+  hub.publish(TOPIC.sessionDeleted, { id })
+  return { ok: true, id }
+}
+
+function assertSessionId(id: string): void {
+  if (basename(id) !== id || id === '.' || id === '..') {
+    throw new RemoteError(ERROR_CODE.badRequest, '会话 id 不合法')
+  }
+}
+
+/** 桌面宿主提供的工作区能力：改工作区、读目录都由宿主完成，插件只做转发。 */
+function requireWorkspaceBridge(ctx: Context): WorkspaceBridge {
+  const service = ctx.get<WorkspaceBridge>('workspace-bridge')
+  if (!service) {
+    throw new RemoteError(ERROR_CODE.internal, '工作区服务未就绪（请重启电脑端 Sigma Plus）')
+  }
+  return service
+}
+
+/** 没有桌面桥时退化为内核工作区快照，至少让列表与文件树可读。 */
+function currentWorkspace(ctx: Context, workspace: WorkspaceService): WorkspaceInfo {
+  const service = ctx.get<WorkspaceBridge>('workspace-bridge')
+  if (service) return service.state()
+  return { root: workspace.root(), extras: workspace.extras() }
+}
+
+/** 文件路径参数：空串表示目标文件夹根目录。 */
+function directoryParam(params: unknown): string {
+  const data = isRecord(params) ? params : {}
+  return typeof data.path === 'string' ? data.path : ''
+}
+
+function requireDirectoryParam(params: unknown): string {
+  const path = directoryParam(params).trim()
+  if (!path) throw new RemoteError(ERROR_CODE.badRequest, '缺少目录路径')
+  return path
+}
+
+/**
+ * 设置页只读快照：技能、MCP、内核工具都以电脑端当前状态为准。
+ * 两项都通过插件 RPC 读取，未安装对应插件时只是空列表，不影响其它区块。
+ */
+async function settingsSnapshot(
+  ctx: Context,
+  workspace: WorkspaceService,
+  rpc: PluginRpcRegistry,
+): Promise<SettingsSnapshot> {
+  const tools = (ctx.get<ToolRegistry>('tools')?.list() ?? []).map((tool) => ({
+    name: tool.name,
+    description: tool.description ?? '',
+  }))
+
+  let skills: SettingsSnapshot['skills'] = []
+  try {
+    const entries = await rpc.invoke('skill-filesystem', 'list', { cwd: workspace.root() }, ctx)
+    if (Array.isArray(entries)) {
+      skills = entries.flatMap((raw) => {
+        if (!isRecord(raw)) return []
+        const name = readString(raw.name)
+        if (!name) return []
+        return [{
+          name,
+          description: typeof raw.description === 'string' ? raw.description : '',
+          enabled: raw.enabled !== false,
+          ...(typeof raw.source === 'string' ? { source: raw.source } : {}),
+        }]
+      })
+    }
+  } catch {
+    skills = []
+  }
+
+  let mcp: SettingsSnapshot['mcp'] = []
+  try {
+    const state = await rpc.invoke('mcp-client', 'state', {}, ctx)
+    if (isRecord(state) && Array.isArray(state.servers)) {
+      mcp = state.servers.flatMap((raw) => {
+        if (!isRecord(raw)) return []
+        const id = readString(raw.id)
+        if (!id) return []
+        const toolNames = Array.isArray(raw.tools)
+          ? raw.tools.filter((item): item is string => typeof item === 'string')
+          : []
+        return [{
+          id,
+          transport: typeof raw.transport === 'string' ? raw.transport : 'stdio',
+          tools: toolNames,
+          ...(typeof raw.error === 'string' ? { error: raw.error } : {}),
+        }]
+      })
+    }
+  } catch {
+    mcp = []
+  }
+
+  return { tools, skills, mcp }
+}
+
+function sessionMeta(events: readonly SessionEvent[]): Record<string, unknown> | undefined {
+  for (const event of events) {
+    if (event.type !== 'session/meta' || !isRecord(event.data)) continue
+    return event.data
+  }
+  return undefined
+}
+
+function sessionTitle(events: readonly SessionEvent[]): string {
+  const meta = sessionMeta(events)
+  const explicit = meta && typeof meta.title === 'string' ? meta.title.trim() : ''
+  if (explicit) return explicit
+  for (const event of events) {
+    if (event.type !== 'message' || !isRecord(event.data)) continue
+    const message = event.data.message
+    if (!isRecord(message) || message.role !== 'user') continue
+    const text = messageText(message)
+    if (text) return truncate(text, 80)
+  }
+  return '新会话'
+}
+
+function messageText(message: Record<string, unknown>): string | undefined {
+  if (typeof message.content === 'string') return message.content.trim() || undefined
+  if (!Array.isArray(message.content)) return undefined
+  const parts: string[] = []
+  for (const block of message.content) {
+    if (!isRecord(block) || block.type !== 'text' || typeof block.text !== 'string') continue
+    parts.push(block.text)
+  }
+  const text = parts.join('\n').trim()
+  return text || undefined
+}
+
+/** 与桌面会话列表同一套口径：只数用户输入和助手可见回复。 */
+function countMessages(events: readonly SessionEvent[]): number {
+  return countConversationMessages(replayMessages(events))
+}
+
+/**
+ * 最近一轮的结果：完成 / 中断（取消、超步数、未收尾）/ 失败。
+ * 与桌面会话列表同一套判定，手机据此显示状态图标。
+ */
+function sessionTurnStatus(events: readonly SessionEvent[]): SessionTurnStatus {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (!event) continue
+    if (event.type === 'turn/end') {
+      const reason = isRecord(event.data) ? event.data.reason : undefined
+      if (reason === 'error') return 'failed'
+      if (reason === 'aborted' || reason === 'max-iterations') return 'interrupted'
+      return 'completed'
+    }
+    // 有开始没有收尾：会话在运行中被关掉或崩溃。
+    if (event.type === 'turn/start') return 'interrupted'
+  }
+  return 'interrupted'
+}
+
+function truncate(text: string, max: number): string {
+  const singleLine = text.replace(/\s+/g, ' ').trim()
+  return singleLine.length > max ? `${singleLine.slice(0, max)}…` : singleLine
+}
+
+/**
+ * 会话列表时间统一由电脑端计算：手机可能在不同时区或没校准，
+ * 「今天/今年」的边界只有电脑端最清楚，这里算好后手机原样展示。
+ */
+function formatSessionTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const now = new Date()
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const sameDay = date.getFullYear() === now.getFullYear()
+    && date.getMonth() === now.getMonth()
+    && date.getDate() === now.getDate()
+  if (sameDay) return time
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${time}`
+  }
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}`
+}
+
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.min(max, Math.max(min, Math.trunc(value)))
+}
+
+function pathKey(path: string): string {
+  const resolved = resolve(path)
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? resolved.toLowerCase()
+    : resolved
+}
