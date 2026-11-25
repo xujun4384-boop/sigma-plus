@@ -44,8 +44,9 @@ const STYLE = `
 /* 已完成的会话绿勾；中断或失败用灰色等待图标。 */
 .sessions-state { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; }
 .sessions-state[data-state="completed"] { color: #3fb950; }
-.sessions-state[data-state="interrupted"],
-.sessions-state[data-state="failed"] { color: var(--text-muted); }
+.sessions-state[data-state="running"] { color: var(--brand); }
+.sessions-state[data-state="running"] svg { animation: sessions-spin 1.2s linear infinite; }
+@keyframes sessions-spin { to { transform: rotate(360deg); } }
 .sessions-delete {
   flex: none;
   display: inline-flex;
@@ -197,10 +198,14 @@ const plugin: UiPluginDefinition = {
 
           const state = document.createElement('span')
           state.className = 'sessions-state'
-          const stateKind = session.status === 'completed' ? 'completed' : 'interrupted'
+          const stateKind = session.status === 'running'
+            ? 'running'
+            : session.status === 'completed' ? 'completed' : 'interrupted'
           state.dataset.state = stateKind
-          state.innerHTML = stateKind === 'completed' ? CHECK_ICON : WAIT_ICON
-          state.title = stateKind === 'completed' ? '最近一轮已完成' : '最近一轮中断或失败'
+          state.innerHTML = stateKind === 'running'
+            ? '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2a6 6 0 1 1-5.2 3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>'
+            : stateKind === 'completed' ? CHECK_ICON : WAIT_ICON
+          state.title = stateKind === 'running' ? '正在运行' : stateKind === 'completed' ? '最近一轮已完成' : '最近一轮中断或失败'
 
           const title = document.createElement('span')
           title.className = 'sessions-title'
@@ -357,6 +362,9 @@ const plugin: UiPluginDefinition = {
         void load()
       })
 
+      // 运行状态由服务端统一推送：手机发起、桌面发起、取消和完成都同步刷新。
+      const offState = bridge?.onAgentState?.(() => void load())
+
       input.addEventListener('input', () => {
         if (searchTimer !== undefined) clearTimeout(searchTimer)
         if (!input.value.trim()) {
@@ -378,6 +386,7 @@ const plugin: UiPluginDefinition = {
         searchRevision += 1
         if (searchTimer !== undefined) clearTimeout(searchTimer)
         offOpened()
+        offState?.()
         offWorkspace()
         removeStyle()
         mount.replaceChildren()

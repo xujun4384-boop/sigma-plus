@@ -93,6 +93,15 @@ contextBridge.exposeInMainWorld('sigma', {
     }
   },
 
+  /** 工作区（目标文件夹）变化：包括手机端远程切换，界面据此整体刷新。 */
+  onWorkspaceChanged: (listener: (payload: unknown) => void) => {
+    const handler = (_event: unknown, payload: unknown): void => listener(payload)
+    ipcRenderer.on('sigma:workspace:changed', handler)
+    return () => {
+      ipcRenderer.removeListener('sigma:workspace:changed', handler)
+    }
+  },
+
   listModels: () => ipcRenderer.invoke('sigma:llm:list-models'),
   listLlmPresets: () => ipcRenderer.invoke('sigma:llm:presets'),
   getLlmSelection: () => ipcRenderer.invoke('sigma:llm:selection'),
@@ -110,6 +119,14 @@ contextBridge.exposeInMainWorld('sigma', {
     ipcRenderer.invoke('sigma:agent:run', { runId, prompt, ...options })
   ),
   cancelAgent: (runId: string) => ipcRenderer.invoke('sigma:agent:cancel', { runId }),
+  activeRuns: () => ipcRenderer.invoke('sigma:agent:active'),
+  onAgentState: (listener: (payload: unknown) => void) => {
+    const handler = (_event: unknown, payload: unknown): void => listener(payload)
+    ipcRenderer.on('sigma:agent:state', handler)
+    return () => {
+      ipcRenderer.removeListener('sigma:agent:state', handler)
+    }
+  },
   listSessions: () => ipcRenderer.invoke('sigma:sessions:list'),
   searchSessions: (query: string, scope: string) => ipcRenderer.invoke('sigma:sessions:search', { query, scope }),
   readSession: (id: string) => ipcRenderer.invoke('sigma:sessions:read', { id }),

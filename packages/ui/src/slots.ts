@@ -55,6 +55,7 @@ export interface UiAgentEvent {
 
 export interface UiAgentEventEnvelope {
   runId: string
+  sessionId?: string
   event: UiAgentEvent
 }
 
@@ -66,6 +67,7 @@ export interface UiAgentDelta {
 
 export interface UiAgentDeltaEnvelope {
   runId: string
+  sessionId?: string
   delta: UiAgentDelta
 }
 
@@ -196,7 +198,16 @@ export interface UiSessionSummary {
   /** 第一条用户消息的截断摘要，用作标题。 */
   title?: string
   /** 最新一轮的收尾状态：正常完成 / 中断 / 失败。 */
-  status?: 'completed' | 'interrupted' | 'failed'
+  status?: 'running' | 'completed' | 'interrupted' | 'failed'
+}
+
+export interface UiActiveRun {
+  runId: string
+  sessionId?: string
+  origin?: 'desktop' | 'remote'
+  startedAt?: string
+  streamingText?: string
+  streamingReasoning?: string
 }
 
 export interface UiSessionMessage {
@@ -352,16 +363,20 @@ export interface UiHostBridge {
   deleteCredential?(ref: string): Promise<void>
   runAgent?(runId: string, prompt: string, options?: UiAgentRunOptions): Promise<unknown>
   cancelAgent?(runId: string): Promise<void>
+  activeRuns?(): Promise<UiActiveRun[]>
   listSessions?(): Promise<UiSessionSummary[]>
   searchSessions?(query: string, scope: UiSessionSearchScope): Promise<UiSessionSearchResult>
   readSession?(id: string): Promise<UiSessionDetail>
   /** 删除会话日志（含媒体附件）。 */
   deleteSession?(id: string): Promise<void>
+  onAgentState?(listener: (payload: { runId: string; sessionId?: string; active: boolean; phase?: string; origin?: 'desktop' | 'remote' }) => void): UiCleanup
   onAgentEvent?(listener: (payload: UiAgentEventEnvelope) => void): UiCleanup
   onAgentDelta?(listener: (payload: UiAgentDeltaEnvelope) => void): UiCleanup
   onAgentStream?(listener: (payload: UiAgentStreamEnvelope) => void): UiCleanup
   /** 目标文件夹读写。 */
   workspace?: UiWorkspaceBridge
+  /** 目标文件夹变化（含手机端远程切换）：界面据此整体刷新。 */
+  onWorkspaceChanged?(listener: (payload: { path?: string; extras?: string[] }) => void): UiCleanup
   /** 工作区文件变化：文件树据此实时刷新。 */
   onFsChange?(listener: (payload: UiFsChange) => void): UiCleanup
   /** 文件内容变化：预览据此自动重载。 */

@@ -1115,6 +1115,8 @@ const plugin: UiPluginDefinition = {
 
       let runningState = false
       let runId: string | null = null
+      let observedRun = false
+      let observedFinished = false
       let sessionId: string | null = null
       let openRevision = 0
       let searchHighlightTimer: ReturnType<typeof setTimeout> | undefined
@@ -2250,6 +2252,21 @@ const plugin: UiPluginDefinition = {
           // 历史里的最后一轮同样按“已完成”收起过程。
           endTurn()
           sessionId = id
+          // 会话恢复不能只回放历史：绑定服务端仍在运行的 run，继续接收流与取消状态。
+          if (bridge?.activeRuns) {
+            const active = (await bridge.activeRuns()).find((run) => run.sessionId === id)
+            if (active && revision === openRevision) {
+              attachRun(active.runId, true)
+              streamTextRaw = active.streamingText ?? ''
+              streamReasoningRaw = active.streamingReasoning ?? ''
+              if (streamTextRaw) flushMarkdown(ensureStreamText(), streamTextRaw)
+              if (streamReasoningRaw) {
+                const target = ensureStreamReasoning()
+                flushMarkdown(target.body, streamReasoningRaw)
+                target.preview.textContent = compact(streamReasoningRaw)
+              }
+            }
+          }
           void refreshTodo()
           void refreshShells()
           let targetFound = true
@@ -2311,9 +2328,13 @@ const plugin: UiPluginDefinition = {
 
       // 迟到的提问回答由宿主播成新回合：完成后重读当前会话。
       const offSessionUpdated = bridge?.onSessionUpdated?.((payload) => {
-        if (runningState) return
         const id = (payload as { id?: unknown } | undefined)?.id
         if (typeof id !== 'string' || id !== sessionId) return
+        if (runningState && !observedRun) return
+        if (observedRun && observedFinished) {
+          // 共享运行已经结束：补读最后一轮，避免 RPC 顺序导致停止按钮或正文不同步。
+          finish()
+        } else if (runningState) return
         void openSession(id)
       })
 
@@ -2524,6 +2545,8 @@ const plugin: UiPluginDefinition = {
       const finish = (): void => {
         runningState = false
         runId = null
+        observedRun = false
+        observedFinished = false
         running.hidden = true
         endTurn()
         resetStream()
@@ -2552,6 +2575,27 @@ const plugin: UiPluginDefinition = {
       }
 
       // ── 流式与事件 ──
+      /** 任一端发起都走同一套运行绑定；观察者由 turn/end 收尾，而非等本机 RPC。 */
+      const attachRun = (id: string, observed: boolean): void => {
+        if (runningState && runId === id) return
+        if (runningState && runId !== id) return
+        runId = id
+        runningState = true
+        observedRun = observed
+        observedFinished = false
+        running.hidden = false
+        following = true
+        sync()
+      }
+
+      /** 新会话的 sessionId 由第一条事件建立；不能让桌面启动的 run 被 runId 过滤丢掉。 */
+      const offRemoteState = bridge?.onAgentState?.((payload) => {
+        if (!payload.active || payload.origin !== 'remote') return
+        if (runningState || (payload.sessionId && sessionId && payload.sessionId !== sessionId)) return
+        if (payload.sessionId) sessionId = payload.sessionId
+        attachRun(payload.runId, true)
+      })
+
       const offDelta = bridge?.onAgentDelta?.((payload: UiAgentDeltaEnvelope) => {
         if (payload.runId !== runId) return
         if (payload.delta.kind === 'text') {
@@ -2576,6 +2620,8 @@ const plugin: UiPluginDefinition = {
       const offEvents = bridge?.onAgentEvent?.((payload: UiAgentEventEnvelope) => {
         if (payload.runId !== runId) return
         const event = payload.event
+        if (observedRun && observedFinished) return
+        if (observedRun && event.type === 'turn/end') observedFinished = true
 
         if (event.type === 'turn/start') {
           // 轮次由用户消息建立；这里记录本轮使用的模型与窗口，供统计标签使用。
@@ -2616,6 +2662,11 @@ const plugin: UiPluginDefinition = {
           return
         }
 
+        if (observedRun && observedFinished) {
+          // 远程 run 没有本机 Promise 回调；turn/end 已保留 usage，立即收尾。
+          finish()
+          return
+        }
         if (event.type === 'turn/end') {
           // 事件与 IPC 回复的到达顺序不保证：这里只记录，真正收尾交给 runAgent 的结果。
           // 否则会先按「无 usage」结束本轮，统计标签就拿不到 token 与上下文占用。
@@ -2686,6 +2737,8 @@ const plugin: UiPluginDefinition = {
         clearAttachments()
 
         runningState = true
+        observedRun = false
+        observedFinished = false
         runId = crypto.randomUUID()
         pendingUsage = undefined
         pendingReason = undefined
@@ -2785,6 +2838,7 @@ const plugin: UiPluginDefinition = {
         offEvents?.()
         offDelta?.()
         offStream?.()
+        offRemoteState?.()
         offModels()
         offOpen()
         offRemoved()

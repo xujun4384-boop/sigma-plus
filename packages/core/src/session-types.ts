@@ -1,5 +1,4 @@
 import type { LlmMessage } from './llm.ts'
-
 export interface SessionMeta {
   id?: string
   cwd: string
@@ -90,4 +89,26 @@ export function replayMessages(events: readonly SessionEvent[]): LlmMessage[] {
     messages.splice(0, messages.length, ...applyCompaction(messages, { summary: data.summary, keepCount }))
   }
   return messages
+}
+
+/**
+ * 对话消息条数：只有用户输入和助手可见回复算一条。
+ * 系统提示、工具结果、纯工具调用的助手消息、宿主注入的上下文都不属于对话内容，
+ * 所以会话列表不再用日志条数当消息数。
+ */
+export function countConversationMessages(messages: readonly LlmMessage[]): number {
+  let count = 0
+  for (const message of messages) {
+    // 宿主注入的消息只给模型看，界面也不展示。
+    if (message.source?.kind !== undefined) continue
+    if (message.role === 'user') {
+      count += 1
+      continue
+    }
+    if (message.role !== 'assistant') continue
+    if (message.content.some((block) => block.type === 'text' && block.text.trim() !== '')) {
+      count += 1
+    }
+  }
+  return count
 }

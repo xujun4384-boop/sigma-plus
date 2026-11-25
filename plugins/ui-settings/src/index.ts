@@ -73,8 +73,8 @@ const STYLE = `
   top: 0;
   left: 0;
   bottom: 0;
-  width: 560px;
-  max-width: 90vw;
+  width: 800px;
+  max-width: 92vw;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -107,10 +107,18 @@ const STYLE = `
   line-height: 1;
 }
 .settings-close:hover { border-color: var(--border); color: var(--text); }
-.settings-tabs { display: flex; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.settings-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.settings-tabs::-webkit-scrollbar { display: none; }
 .settings-tab {
-  flex: 1;
+  flex: 1 0 auto;
   height: 38px;
+  padding: 0 10px;
   border: 0;
   border-bottom: 2px solid transparent;
   background: none;
@@ -119,6 +127,7 @@ const STYLE = `
   font: inherit;
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
 }
 .settings-tab:hover { color: var(--text); background: rgba(127, 127, 127, 0.08); }
 .settings-tab[data-active="true"] { color: var(--brand); border-bottom-color: var(--brand); }

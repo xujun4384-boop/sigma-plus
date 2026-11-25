@@ -112,6 +112,12 @@ async function boot(): Promise<void> {
     void host.reloadPlugin(id, config as Record<string, unknown>)
   })
 
+  // 宿主切换工作区（包括手机端远程操作）时，转成界面插件共用的事件，
+  // 已有插件都监听 workspace/changed，不需要各自新增桥方法。
+  const offWorkspace = bridge?.onWorkspaceChanged?.((payload) => {
+    events.emit('workspace/changed', payload)
+  })
+
   const slotNames = registry.slots().map((slot) => slot.name)
   const ui: UiManagerApi = {
     listPlugins: () => host.listPlugins(),
@@ -275,6 +281,7 @@ async function boot(): Promise<void> {
   window.addEventListener('beforeunload', () => {
     offPlugins?.()
     offConfig?.()
+    offWorkspace?.()
     renderer?.unmount()
   })
 

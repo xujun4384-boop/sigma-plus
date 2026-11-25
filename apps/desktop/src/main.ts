@@ -1,10 +1,13 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, shell } from 'electron'
 import type { NativeImage } from 'electron'
 import type { OpenDialogOptions } from 'electron'
-import { cp, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import {
   Kernel,
+  countConversationMessages,
   errorMessage,
   formatIssues,
   replayMessages,
@@ -139,6 +142,8 @@ let approvalOffs: Array<{ dispose(): void }> = []
 let marketOffs: Array<{ dispose(): void }> = []
 /** 用户提问事件的订阅；内核重建时整体替换。 */
 let questionOffs: Array<{ dispose(): void }> = []
+/** 远程插件统一事件源：桌面不再只显示自己发起的 run。 */
+let remoteAgentOff: { dispose(): void } | undefined
 /** 定时任务投递事件的订阅；内核重建时整体替换。 */
 let scheduleOffs: Array<{ dispose(): void }> = []
 let mainWindow: BrowserWindow | null = null
@@ -649,6 +654,7 @@ function registerIpc(): void {
     extraDirs = uiState.workspaceExtras(path)
     syncWorkspace()
     restartFsWatcher()
+    notifyWorkspaceChanged()
     return { path }
   })
 
@@ -666,6 +672,7 @@ function registerIpc(): void {
     await uiState.setWorkspaceExtras(workspaceRoot, extraDirs)
     syncWorkspace()
     restartFsWatcher()
+    notifyWorkspaceChanged()
     return { dirs: [...extraDirs] }
   })
 
@@ -676,6 +683,7 @@ function registerIpc(): void {
     await uiState.setWorkspaceExtras(workspaceRoot, extraDirs)
     syncWorkspace()
     restartFsWatcher()
+    notifyWorkspaceChanged()
     return { dirs: [...extraDirs] }
   })
 
@@ -1040,15 +1048,24 @@ function registerIpc(): void {
     }
   })
 
-  ipcMain.handle('sigma:agent:cancel', (_event, payload: unknown) => {
+  ipcMain.handle('sigma:agent:cancel', async (_event, payload: unknown) => {
     const runId = (payload as { runId?: unknown } | undefined)?.runId
-    if (typeof runId === 'string') runs.get(runId)?.abort()
+    if (typeof runId !== 'string') return
+    // 本地运行必须无条件中止：remote-access 用自己的 runId 登记运行，
+    // 桌面这里的 runId 在插件侧通常匹配不到（返回 cancelled: false），
+    // 不能据此跳过本地 abort，否则任务会继续跑并一直占着会话锁。
+    runs.get(runId)?.abort()
+    // 远程发起的运行没有本地 controller，交给插件按它登记的 runId 取消。
+    await invokeRemoteAgent('agent.cancel', { runId })
   })
+
+  ipcMain.handle('sigma:agent:active', () => activeAgentRuns())
 
   // 会话历史跟着工作目录走：只列 cwd 属于当前目标文件夹的会话。
   ipcMain.handle('sigma:sessions:list', async () => {
     if (!kernel) return []
     const ids = await kernel.sessions.list()
+    const activeRuns = await activeAgentRuns()
     const summaries = []
     for (const id of ids.slice(0, SESSION_SCAN_LIMIT)) {
       const events = await kernel.sessions.read(id)
@@ -1070,8 +1087,8 @@ function registerIpc(): void {
         ...(typeof meta?.model === 'string' ? { model: meta.model } : {}),
         ...(typeof meta?.provider === 'string' ? { provider: meta.provider } : {}),
         ...(events[events.length - 1]?.ts ? { updatedAt: events[events.length - 1]?.ts } : {}),
-        messageCount: messages.length,
-        status: sessionTurnStatus(events),
+        messageCount: countConversationMessages(messages),
+        status: activeRuns.some((run) => run.sessionId === id) ? 'running' : sessionTurnStatus(events),
         ...(firstUser && typeof firstUser.content === 'string'
           ? { title: clipTitle(firstUser.content) }
           : {}),
@@ -1172,7 +1189,9 @@ function registerIpc(): void {
     const id = (payload as { id?: unknown } | undefined)?.id
     if (!kernel) throw new Error('内核尚未就绪')
     if (typeof id !== 'string' || !id) throw new Error('缺少会话 id')
-    await kernel.sessions.remove(id)
+    // 有 remote-access 时交给插件删除：它会把删除广播给手机，两端列表同步。
+    const handled = await invokeRemoteAgent('sessions.delete', { sessionId: id })
+    if (handled === undefined) await kernel.sessions.remove(id)
     return { id }
   })
 
@@ -1464,6 +1483,8 @@ function delay(ms: number): Promise<void> {
 async function reloadKernel(): Promise<boolean> {
   for (const controller of runs.values()) controller.abort()
   runs.clear()
+  remoteAgentOff?.dispose()
+  remoteAgentOff = undefined
   try {
     await kernel?.dispose()
     kernel = undefined
@@ -1551,6 +1572,65 @@ async function checkSettingsToggle(): Promise<string> {
   return 'SETTINGS_TOGGLE_OK'
 }
 
+interface SharedActiveRun {
+  runId: string
+  sessionId?: string
+  origin?: 'desktop' | 'remote'
+  startedAt?: string
+  streamingText?: string
+  streamingReasoning?: string
+}
+
+/** 插件不存在时返回 undefined，让桌面保留未安装插件时的独立运行模式。 */
+async function invokeRemoteAgent(operation: string, payload: unknown = {}): Promise<unknown> {
+  if (!kernel) return undefined
+  try {
+    return await kernel.rpc.invoke('remote-access', operation, payload)
+  } catch {
+    return undefined
+  }
+}
+
+async function activeAgentRuns(): Promise<SharedActiveRun[]> {
+  const result = await invokeRemoteAgent('agent.active')
+  if (!Array.isArray(result)) {
+    return [...runs.keys()].map((runId) => ({ runId, origin: 'desktop' as const }))
+  }
+  return result.filter((run): run is SharedActiveRun => (
+    typeof run === 'object' && run !== null && typeof (run as SharedActiveRun).runId === 'string'
+  ))
+}
+
+/** 复用插件的统一运行事件，向桌面渲染进程转发与本地 run 同形的 IPC。 */
+async function bindRemoteAgentEvents(): Promise<void> {
+  remoteAgentOff?.dispose()
+  remoteAgentOff = undefined
+  if (!kernel) return
+  remoteAgentOff = kernel.events.on('remote-access/agent', (payload) => {
+    const event = payload as {
+      kind?: string
+      runId?: string
+      sessionId?: string
+      event?: unknown
+      delta?: unknown
+      type?: unknown
+      data?: unknown
+    }
+    if (typeof event.runId !== 'string') return
+    if (event.kind === 'event') {
+      mainWindow?.webContents.send('sigma:agent:event', { runId: event.runId, sessionId: event.sessionId, event: event.event })
+    } else if (event.kind === 'delta') {
+      mainWindow?.webContents.send('sigma:agent:delta', { runId: event.runId, sessionId: event.sessionId, delta: event.delta })
+    } else if (event.kind === 'stream') {
+      mainWindow?.webContents.send('sigma:agent:stream', { runId: event.runId, sessionId: event.sessionId, type: event.type, data: event.data })
+    } else if (event.kind === 'state') {
+      mainWindow?.webContents.send('sigma:agent:state', event)
+      if (event.sessionId) mainWindow?.webContents.send('sigma:session:updated', { id: event.sessionId })
+    }
+  })
+  await invokeRemoteAgent('agent.subscribe', { subscribe: true })
+}
+
 async function startKernel(): Promise<void> {
   kernel = await Kernel.create({
     projectRoot,
@@ -1564,10 +1644,12 @@ async function startKernel(): Promise<void> {
     },
   })
   await kernel.load()
+  provideWorkspaceBridge(kernel)
   bindApprovalEvents()
   bindMarketEvents()
   bindQuestionEvents()
   bindScheduleEvents()
+  await bindRemoteAgentEvents()
   syncWorkspace()
   console.log(`内核工具: ${kernel.tools.list().map((tool) => tool.name).join(', ') || '(无)'}`)
 }
@@ -1690,6 +1772,93 @@ function syncWorkspace(): void {
   const service = kernel?.ctx.get<WorkspaceRuntime>('workspace')
   service?.setRoot(workspaceRoot)
   service?.setExtras(extraDirs)
+}
+
+function workspaceSnapshot(): { root: string; extras: string[] } {
+  return { root: workspaceRoot, extras: [...extraDirs] }
+}
+
+/** 工作区变化：界面插件据此刷新，远程访问插件据此通知手机。 */
+function notifyWorkspaceChanged(): void {
+  const payload = workspaceSnapshot()
+  mainWindow?.webContents.send('sigma:workspace:changed', payload)
+  kernel?.events.emit('workspace/changed', payload)
+}
+
+/** 盘符/根列表：手机端选择目录时用来跳到别的磁盘（Windows）或回到根目录。 */
+function listDriveRoots(): string[] {
+  if (process.platform !== 'win32') return ['/', homedir()]
+  const roots: string[] = []
+  for (let code = 65; code <= 90; code += 1) {
+    const letter = String.fromCharCode(code)
+    if (existsSync(`${letter}:\\`)) roots.push(`${letter}:\\`)
+  }
+  return roots
+}
+
+/** 远程访问插件通过它读写工作区：手机端选择的文件夹就是电脑端的文件夹。 */
+function provideWorkspaceBridge(target: Kernel): void {
+  target.ctx.provide('workspace-bridge', {
+    state: () => workspaceSnapshot(),
+    async select(path: string) {
+      const dir = resolve(path)
+      await assertDirectory(dir)
+      workspaceRoot = dir
+      await uiState.setWorkspacePath(dir)
+      extraDirs = uiState.workspaceExtras(dir)
+      syncWorkspace()
+      restartFsWatcher()
+      notifyWorkspaceChanged()
+      return workspaceSnapshot()
+    },
+    async addExtra(path: string) {
+      const dir = resolve(path)
+      await assertDirectory(dir)
+      if (isInsideRoot(workspaceRoot, dir) || isInsideRoot(dir, workspaceRoot)) {
+        throw new Error('附加目录不能与目标文件夹重叠')
+      }
+      if (extraDirs.some((item) => samePath(item, dir))) throw new Error('该目录已在附加目录中')
+      extraDirs = [...extraDirs, dir]
+      await uiState.setWorkspaceExtras(workspaceRoot, extraDirs)
+      syncWorkspace()
+      restartFsWatcher()
+      notifyWorkspaceChanged()
+      return workspaceSnapshot()
+    },
+    async removeExtra(path: string) {
+      extraDirs = extraDirs.filter((dir) => !samePath(dir, path))
+      await uiState.setWorkspaceExtras(workspaceRoot, extraDirs)
+      syncWorkspace()
+      restartFsWatcher()
+      notifyWorkspaceChanged()
+      return workspaceSnapshot()
+    },
+    async listDir(path: string) {
+      const { root, relative } = resolveFsTarget(path)
+      const entries = await listDirectory(root, relative)
+      // 附加目录的条目回传绝对路径，手机下次展开时才能解析回同一目录。
+      if (path && isAbsolute(path)) {
+        return entries.map((entry) => ({ ...entry, path: join(root, entry.path) }))
+      }
+      return entries
+    },
+    async browse(path: string) {
+      const dir = path.trim() ? resolve(path) : workspaceRoot
+      await assertDirectory(dir)
+      const entries = await readdir(dir, { withFileTypes: true })
+      const dirs = entries
+        .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+        .map((entry) => ({ name: entry.name, path: join(dir, entry.name), type: 'directory' as const }))
+        .sort((left, right) => left.name.localeCompare(right.name))
+      const parent = dirname(dir)
+      return {
+        path: dir,
+        parent: parent === dir ? null : parent,
+        roots: listDriveRoots(),
+        dirs,
+      }
+    },
+  })
 }
 
 /** 重建文件监听：主目录 + 附加目录。默认关闭，用户在设置里按需打开。 */
