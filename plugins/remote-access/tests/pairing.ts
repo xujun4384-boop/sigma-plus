@@ -32,7 +32,7 @@ const profile = {
     {
       id: 'remote-access',
       path: join(repoRoot, 'plugins', 'remote-access'),
-      config: { autoStart: true, host: '127.0.0.1', port: 0 },
+      config: { autoStart: true, host: '127.0.0.1', port: 0, hostName: '配对测试主机' },
     },
   ],
 }
@@ -198,9 +198,16 @@ try {
   await host.hello(state.token)
   console.log('电脑端认证成功')
 
-  const pairing = await host.rpc<{ code: string; payload: string }>('pairing.create')
+  const pairing = await host.rpc<{ code: string; payload: string; hostName: string }>('pairing.create')
   if (!pairing.code || !pairing.payload.startsWith('sigma-remote://pair?')) {
     throw new Error('配对码格式不正确')
+  }
+  if (pairing.hostName !== '配对测试主机') {
+    throw new Error(`配对信息里的电脑名不正确: ${pairing.hostName}`)
+  }
+  const params = new URLSearchParams(pairing.payload.split('?')[1] ?? '')
+  if (params.get('name') !== '配对测试主机') {
+    throw new Error(`二维码没有携带电脑名: ${pairing.payload}`)
   }
   console.log(`配对码: ${pairing.code}`)
   console.log(`二维码内容: ${pairing.payload}`)
@@ -210,6 +217,12 @@ try {
   await device.open()
   const paired = await device.pair(pairing.code)
   console.log(`配对成功: ${paired.deviceId}`)
+
+  const ready = device.messages.find((item) => item.type === 'ready')
+  const readyHost = ready && isRecord(ready.host) ? ready.host : {}
+  if (readyHost.name !== '配对测试主机') {
+    throw new Error(`ready 帧里的电脑名不正确: ${String(readyHost.name)}`)
+  }
 
   const models = await device.rpc<Array<Record<string, unknown>>>('models.list')
   console.log(`设备可读模型数: ${models.length}`)

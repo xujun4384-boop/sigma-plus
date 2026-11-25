@@ -88,6 +88,7 @@ fun SessionsScreen(
     runningSessionId: String?,
     runningSessionIds: Set<String> = emptySet(),
     deviceName: String,
+    hostName: String?,
     relayUrl: String?,
     hostId: String?,
     onOpen: (SessionSummary) -> Unit,
@@ -241,6 +242,7 @@ fun SessionsScreen(
             ) {
                 Text("设备", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 InfoRow("设备名称", deviceName)
+                InfoRow("当前电脑", hostName ?: "-")
                 InfoRow("中转地址", relayUrl ?: "未配置")
                 InfoRow("Host ID", hostId ?: "-")
                 InfoRow("连接状态", connectionText(connection))
@@ -248,7 +250,7 @@ fun SessionsScreen(
                     Text("重新连接")
                 }
                 OutlinedButton(onClick = { onUnpair(); settingsOpen = false }, modifier = Modifier.fillMaxWidth()) {
-                    Text("解除本机配对")
+                    Text("解除当前电脑配对")
                 }
                 Spacer(Modifier.height(24.dp))
             }

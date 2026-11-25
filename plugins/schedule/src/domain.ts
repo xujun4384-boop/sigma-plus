@@ -35,6 +35,8 @@ export interface ScheduleTask {
   createdAt: string
   updatedAt: string
   lastRun?: ScheduleLastRun
+  /** 到点是否推送提醒；缺省按 true 处理，兼容早期没有该字段的任务。 */
+  notify?: boolean
   /** 创建时沿用的模型路由，避免后台执行退到默认适配器。 */
   provider?: string
   model?: string
@@ -190,6 +192,7 @@ export function isScheduleTask(value: unknown): value is ScheduleTask {
   if (typeof task.status !== 'string' || !['active', 'paused', 'ended'].includes(task.status)) return false
   if (task.nextRun !== null && typeof task.nextRun !== 'string') return false
   if (typeof task.createdAt !== 'string' || typeof task.updatedAt !== 'string') return false
+  if (task.notify !== undefined && typeof task.notify !== 'boolean') return false
   for (const key of ['provider', 'model', 'reasoning'] as const) {
     if (task[key] !== undefined && typeof task[key] !== 'string') return false
   }

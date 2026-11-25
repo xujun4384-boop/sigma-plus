@@ -16,14 +16,22 @@
     "tools",
     "events",
     "paths",
+    "credentials",
     "rpc"
   ],
   "permissions": [
     "service:session",
     "service:tools",
+    "service:credentials",
     "rpc:remote-access:*",
     "rpc:skill-filesystem:list",
-    "rpc:mcp-client:state"
+    "rpc:mcp-client:state",
+    "rpc:schedule:list",
+    "rpc:schedule:create",
+    "rpc:schedule:edit",
+    "rpc:schedule:run",
+    "rpc:tool-deliver:list",
+    "rpc:tool-deliver:read"
   ],
   "configSchema": {
     "type": "object",
@@ -54,17 +62,47 @@
         "title": "访问令牌",
         "description": "留空时首次启动自动生成并保存到 remote/state.json"
       },
+      "hostName": {
+        "type": "string",
+        "default": "",
+        "title": "电脑名称",
+        "description": "手机端列表里显示的名字；留空使用系统主机名"
+      },
       "relayUrl": {
         "type": "string",
         "default": "",
         "title": "中转地址",
-        "description": "例如 wss://relay.example.com；留空表示不连接中转"
+        "description": "例如 wss://relay.example.com；留空时从凭据/环境变量读取"
+      },
+      "relayUrlEnv": {
+        "type": "string",
+        "default": "SIGMA_RELAY_URL",
+        "title": "中转地址的环境变量名",
+        "description": "中转地址留空时读取该变量（也读 .env）"
+      },
+      "relayUrlKey": {
+        "type": "string",
+        "default": "",
+        "title": "中转地址的托管凭据名",
+        "description": "托管仓库里的键名，优先级高于环境变量"
       },
       "hostKey": {
         "type": "string",
         "default": "",
         "title": "中转主机密钥",
-        "description": "与中转服务 RELAY_HOST_KEY 保持一致；不要泄露"
+        "description": "与中转服务 RELAY_HOST_KEY 保持一致；留空时从凭据/环境变量读取"
+      },
+      "hostKeyEnv": {
+        "type": "string",
+        "default": "SIGMA_RELAY_HOST_KEY",
+        "title": "主机密钥的环境变量名",
+        "description": "主机密钥留空时读取该变量（也读 .env）"
+      },
+      "hostKeyKey": {
+        "type": "string",
+        "default": "",
+        "title": "主机密钥的托管凭据名",
+        "description": "托管仓库里的键名，优先级高于环境变量"
       }
     }
   }

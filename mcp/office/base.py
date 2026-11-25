@@ -6,6 +6,29 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Callable
+import re
+
+
+def to_number(value: Any, default: float) -> float:
+    """把模型给的数值参数转成 float。
+
+    LLM 经常把字号/缩进/行距写成 "13" / "13pt" / "13磅" / "1.5cm"；python-docx 的
+    Pt()/Cm() 收到字符串会做字符串重复（"13pt" * 12700），报出
+    「Exceeds the limit (4300 digits) for integer string conversion」这类看不懂的错误。
+    这里统一抽出第一个数字，解析失败才退回默认值。
+    """
+    if isinstance(value, bool) or value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        matched = re.search(r"-?\d+(?:\.\d+)?", value)
+        if matched:
+            try:
+                return float(matched.group(0))
+            except ValueError:
+                return default
+    return default
 
 
 @dataclass

@@ -1,0 +1,11 @@
+{
+  "id": "notify-desktop",
+  "name": "桌面任务通知",
+  "version": "0.1.0",
+  "kind": "agent",
+  "runtime": "node",
+  "description": "任务跑完后在任务栏弹系统通知（Electron 宿主）；窗口在前台、子代理子会话、取消与超步数都不打扰",
+  "entry": "./src/index.ts",
+  "inject": ["agent", "session"],
+  "permissions": ["service:session"]
+}

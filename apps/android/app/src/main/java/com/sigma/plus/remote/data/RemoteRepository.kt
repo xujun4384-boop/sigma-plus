@@ -1,5 +1,7 @@
 package com.sigma.plus.remote.data
 
+import android.content.Context
+import android.util.Base64
 import android.util.Log
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -19,10 +21,13 @@ class RemoteRepository(
     private val prefs: Prefs,
     private val client: RemoteClient,
     private val scope: CoroutineScope,
+    context: Context,
 ) {
     private companion object {
         const val TAG = "SigmaRemote"
     }
+
+    private val downloader = ArtifactDownloader(context)
 
     private val _models = MutableStateFlow<List<ModelInfo>>(emptyList())
     val models: StateFlow<List<ModelInfo>> = _models.asStateFlow()
@@ -52,6 +57,20 @@ class RemoteRepository(
 
     private val _settingsLoading = MutableStateFlow(false)
     val settingsLoading: StateFlow<Boolean> = _settingsLoading.asStateFlow()
+
+    /** 定时任务：与电脑端同一份数据，手机只做展示与增删改。 */
+    private val _schedule = MutableStateFlow<List<ScheduleTask>>(emptyList())
+    val schedule: StateFlow<List<ScheduleTask>> = _schedule.asStateFlow()
+
+    private val _scheduleLoading = MutableStateFlow(false)
+    val scheduleLoading: StateFlow<Boolean> = _scheduleLoading.asStateFlow()
+
+    /** 当前会话可下载的产物（电脑端交付的 + 本轮改动里符合类型的）。 */
+    private val _artifacts = MutableStateFlow<List<ArtifactInfo>>(emptyList())
+    val artifacts: StateFlow<List<ArtifactInfo>> = _artifacts.asStateFlow()
+
+    private val _artifactDownloads = MutableStateFlow<Map<String, ArtifactDownload>>(emptyMap())
+    val artifactDownloads: StateFlow<Map<String, ArtifactDownload>> = _artifactDownloads.asStateFlow()
 
     private val _chat = MutableStateFlow(ChatState())
     val chat: StateFlow<ChatState> = _chat.asStateFlow()
@@ -83,14 +102,17 @@ class RemoteRepository(
 
     val connection: StateFlow<ConnState> = client.state
 
+    /** 已绑定电脑列表与当前电脑：界面据此切换、解绑。 */
+    private val _hosts = MutableStateFlow(prefs.hosts)
+    val hosts: StateFlow<List<PairedHost>> = _hosts.asStateFlow()
+
+    private val _activeHostId = MutableStateFlow(prefs.activeHost?.hostId)
+    val activeHostId: StateFlow<String?> = _activeHostId.asStateFlow()
+
     private var lastConnected = false
 
     init {
-        val provider = prefs.lastProvider
-        val model = prefs.lastModel
-        if (!provider.isNullOrBlank() && !model.isNullOrBlank()) {
-            _selectedModel.value = ModelInfo(provider, model)
-        }
+        restoreSelection()
 
         scope.launch {
             client.events.collect(::handleEvent)
@@ -99,10 +121,12 @@ class RemoteRepository(
             client.state.collect { state ->
                 val connected = state is ConnState.Connected
                 if (connected && !lastConnected) {
+                    rememberActiveHost(state)
                     if (_models.value.isEmpty()) loadModels()
                     refreshSessions()
                     refreshActiveRuns()
                     loadWorkspace()
+                    refreshScheduleQuietly()
                     val resume = prefs.lastSessionId
                     if (!resume.isNullOrBlank()) {
                         _resumedSession.value = resume
@@ -118,16 +142,77 @@ class RemoteRepository(
         client.start()
     }
 
-    suspend fun pair(link: PairingLink, deviceName: String) {
-        client.pair(link, deviceName)
+    suspend fun pair(link: PairingLink) {
+        // 绑到另一台电脑时先清掉上一台的内存状态，避免会话/模型串台。
+        if (prefs.activeHost?.hostId != link.hostId) clearHostScopedState()
+        client.pair(link)
+        refreshHosts()
+        restoreSelection()
         loadModels()
         refreshSessions()
         loadWorkspace()
     }
 
+    /** 切换到另一台已绑定电脑：清空上一台的内存状态后重连，数据由连接回调重新拉取。 */
+    fun switchHost(hostId: String) {
+        if (prefs.activeHost?.hostId == hostId) return
+        clearHostScopedState()
+        client.switchTo(hostId)
+        refreshHosts()
+        restoreSelection()
+    }
+
+    /** 解绑一台电脑；解绑当前电脑时自动连到下一台（没有则回到未配对状态）。 */
+    fun removeHost(hostId: String) {
+        val wasActive = prefs.activeHost?.hostId == hostId
+        if (wasActive) client.stop()
+        prefs.removeHost(hostId)
+        if (wasActive) {
+            clearHostScopedState()
+            restoreSelection()
+            if (prefs.hasPairing) client.start()
+        }
+        refreshHosts()
+    }
+
+    /** 兼容旧入口：解绑当前电脑。 */
     fun unpair() {
-        client.stop()
-        prefs.clearPairing()
+        prefs.activeHost?.hostId?.let(::removeHost)
+    }
+
+    private fun refreshHosts() {
+        _hosts.value = prefs.hosts
+        _activeHostId.value = prefs.activeHost?.hostId
+    }
+
+    /** 连接成功后用宿主自报的名字刷新列表，并记下最后连接时间。 */
+    private fun rememberActiveHost(state: ConnState) {
+        val hostId = prefs.activeHost?.hostId ?: return
+        val name = (state as? ConnState.Connected)?.hostName?.takeIf { it.isNotBlank() }
+        prefs.updateHost(hostId) { host ->
+            host.copy(
+                name = name ?: host.name,
+                lastConnectedAt = System.currentTimeMillis(),
+            )
+        }
+        refreshHosts()
+    }
+
+    /** 每台电脑记住自己的模型选择；切换后按新主机的记录恢复。 */
+    private fun restoreSelection() {
+        val provider = prefs.lastProvider
+        val model = prefs.lastModel
+        _selectedModel.value = if (!provider.isNullOrBlank() && !model.isNullOrBlank()) {
+            ModelInfo(provider, model)
+        } else {
+            null
+        }
+    }
+
+    private fun clearHostScopedState() {
+        openRevision += 1
+        restoringSession = false
+        pendingLive.clear()
         _models.value = emptyList()
         _selectedModel.value = null
         _sessions.value = emptyList()
@@ -136,7 +221,13 @@ class RemoteRepository(
         _settings.value = null
         _approvals.value = emptyList()
         _questions.value = emptyList()
+        _activeRuns.value = emptyList()
+        _resumedSession.value = null
+        _sessionClosed.value = null
         _error.value = null
+        _schedule.value = emptyList()
+        _artifacts.value = emptyList()
+        _artifactDownloads.value = emptyMap()
         lastConnected = false
     }
 
@@ -146,6 +237,8 @@ class RemoteRepository(
         pendingLive.clear()
         prefs.lastSessionId = null
         _chat.value = ChatState()
+        _artifacts.value = emptyList()
+        _artifactDownloads.value = emptyMap()
     }
 
     fun leaveChat() {
@@ -153,6 +246,8 @@ class RemoteRepository(
         restoringSession = false
         pendingLive.clear()
         prefs.lastSessionId = null
+        _artifacts.value = emptyList()
+        _artifactDownloads.value = emptyMap()
     }
 
     suspend fun deleteSession(id: String) {
@@ -178,6 +273,148 @@ class RemoteRepository(
 
     fun clearError() {
         _error.value = null
+    }
+
+    // ---- 定时任务：数据在电脑端，手机端只做转发与展示 ----
+
+    suspend fun refreshSchedule() {
+        if (_scheduleLoading.value) return
+        _scheduleLoading.value = true
+        try {
+            _schedule.value = fetchSchedule()
+        } catch (error: Exception) {
+            _error.value = error.message ?: "读取定时任务失败"
+        } finally {
+            _scheduleLoading.value = false
+        }
+    }
+
+    /** 连接建立时静默预热：电脑端没装 schedule 插件只是空列表，不该弹错误。 */
+    private suspend fun refreshScheduleQuietly() {
+        runCatching { _schedule.value = fetchSchedule() }
+    }
+
+    private suspend fun fetchSchedule(): List<ScheduleTask> {
+        val result = client.rpc(
+            Methods.SCHEDULE_LIST,
+            buildJsonObject {
+                put("limit", 200)
+                put("offset", 0)
+            },
+        )
+        val items = (result as? JsonObject)?.arr("items") ?: JsonArray(emptyList())
+        return items.mapNotNull { row -> (row as? JsonObject)?.let(::parseScheduleTask) }
+    }
+
+    suspend fun createSchedule(payload: JsonObject) {
+        val result = client.rpc(Methods.SCHEDULE_CREATE, payload)
+        // 电脑端会带回最新完整列表，不必再拉一遍。
+        applyScheduleList(result)
+    }
+
+    suspend fun setScheduleActive(id: String, active: Boolean) {
+        val result = client.rpc(
+            Methods.SCHEDULE_EDIT,
+            buildJsonObject {
+                put("id", id)
+                put("action", "update")
+                put("active", active)
+            },
+        )
+        applyScheduleList(result)
+    }
+
+    suspend fun deleteSchedule(id: String) {
+        val result = client.rpc(
+            Methods.SCHEDULE_EDIT,
+            buildJsonObject {
+                put("id", id)
+                put("action", "delete")
+            },
+        )
+        applyScheduleList(result)
+    }
+
+    /** 立即执行一次：不影响下一次发生时间，返回的是被更新的那条任务。 */
+    suspend fun runSchedule(id: String) {
+        client.rpc(Methods.SCHEDULE_RUN, buildJsonObject { put("id", id) })
+        _schedule.value = fetchSchedule()
+    }
+
+    /** schedule.edit 返回单条任务，schedule.create 返回任务对象；都按单条处理后再重拉列表。 */
+    private suspend fun applyScheduleList(result: kotlinx.serialization.json.JsonElement) {
+        val obj = result as? JsonObject
+        val items = obj?.arr("items")
+        if (items != null) {
+            _schedule.value = items.mapNotNull { row -> (row as? JsonObject)?.let(::parseScheduleTask) }
+        } else {
+            _schedule.value = fetchSchedule()
+        }
+    }
+
+    // ---- 产物交付：清单在电脑端生成，字节分块读回后落到手机下载目录 ----
+
+    /** 打开会话时拉一次清单；旧宿主没装 tool-deliver 插件时保持空列表，不打扰用户。 */
+    suspend fun refreshArtifacts(sessionId: String) {
+        val result = runCatching {
+            client.rpc(Methods.ARTIFACTS_LIST, buildJsonObject { put("sessionId", sessionId) })
+        }.onFailure {
+            // 旧宿主没有该插件时这里是 unknownMethod；留痕方便排查「文件没出现」。
+            Log.w(TAG, "读取产物清单失败: ${it.message}")
+        }.getOrNull() ?: return
+        val items = (result as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.let(::parseArtifact) }
+            ?: return
+        // 回包期间用户可能已经切走，别把上一会话的产物贴到新会话上。
+        if (_chat.value.sessionId != sessionId) return
+        _artifacts.value = items
+    }
+
+    /** 下载并落盘；完成后条目变成「打开」，由界面决定是否拉起系统应用。 */
+    fun downloadArtifact(item: ArtifactInfo) {
+        if (_artifactDownloads.value[item.id] is ArtifactDownload.Running) return
+        _artifactDownloads.update { it + (item.id to ArtifactDownload.Running(0L, item.size)) }
+        scope.launch {
+            try {
+                val uri = downloader.download(
+                    artifact = item,
+                    onProgress = { sent, total ->
+                        _artifactDownloads.update { it + (item.id to ArtifactDownload.Running(sent, total)) }
+                    },
+                ) { offset, length -> readArtifactChunk(item.path, offset, length) }
+                _artifactDownloads.update { it + (item.id to ArtifactDownload.Done(uri)) }
+            } catch (error: Exception) {
+                _artifactDownloads.update {
+                    it + (item.id to ArtifactDownload.Failed(error.message ?: "下载失败"))
+                }
+            }
+        }
+    }
+
+    /** 已下载的直接打开，未下载的先下载（再点一次「打开」）。 */
+    fun openArtifact(item: ArtifactInfo) {
+        when (val state = _artifactDownloads.value[item.id]) {
+            is ArtifactDownload.Done -> downloader.open(state.uri, item.name)
+            is ArtifactDownload.Running -> Unit
+            else -> downloadArtifact(item)
+        }
+    }
+
+    private suspend fun readArtifactChunk(path: String, offset: Long, length: Int): ArtifactChunk {
+        val result = client.rpc(
+            Methods.ARTIFACTS_READ,
+            buildJsonObject {
+                put("path", path)
+                put("offset", offset)
+                put("length", length)
+            },
+        ) as? JsonObject ?: error("读取产物失败")
+        val data = result.str("data").orEmpty()
+        return ArtifactChunk(
+            data = if (data.isEmpty()) ByteArray(0) else Base64.decode(data, Base64.DEFAULT),
+            done = result.bool("done") == true,
+            total = result.long("size") ?: 0L,
+        )
     }
 
     suspend fun refreshSessions() {
@@ -272,6 +509,7 @@ class RemoteRepository(
                 )
                 else -> restored
             }
+            if (revision == openRevision) refreshArtifacts(id)
         } catch (error: Exception) {
             if (revision != openRevision) return
             if (!silent) {
@@ -417,6 +655,8 @@ class RemoteRepository(
                     }
                 }
                 refreshSessions()
+                // 会话 id 到这一步才确定，补拉一次产物（含本轮改动兜底）。
+                sessionId?.let { refreshArtifacts(it) }
             } catch (error: Exception) {
                 _chat.update { chat ->
                     if (chat.runId != runId) return@update chat
@@ -557,6 +797,17 @@ class RemoteRepository(
                 // 会话按目录归属，换了工作区列表也要跟着换。
                 scope.launch { refreshSessions() }
             }
+            "artifact/delivered" -> {
+                val item = parseArtifact(payload) ?: return
+                val sessionId = payload.str("sessionId")
+                // 新会话首轮开始时会话 id 还没回到手机上，此时只认「正在运行」的那一轮。
+                val current = _chat.value
+                val mine = sessionId != null && sessionId == current.sessionId
+                val pending = current.sessionId == null && current.running
+                if (!mine && !pending) return
+                // 同一文件重复交付只保留一条，最新的排在最前面。
+                _artifacts.update { list -> listOf(item) + list.filterNot { it.id == item.id } }
+            }
         }
     }
 
@@ -575,6 +826,8 @@ class RemoteRepository(
             }
             // 列表状态要跟着变：运行中 → 绿勾 / 中断。
             refreshSessions()
+            // 定时任务等后台跑完的会话不会走 send()，在这里补拉产物。
+            _chat.value.sessionId?.let { refreshArtifacts(it) }
         }
     }
 

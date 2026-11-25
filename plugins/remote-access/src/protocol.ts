@@ -15,6 +15,8 @@ export const TOPIC = {
   questionSettled: 'question/settled',
   sessionDeleted: 'session/deleted',
   workspaceChanged: 'workspace/changed',
+  notification: 'notification/arrived',
+  artifact: 'artifact/delivered',
 } as const
 
 /** 线路错误码：手机端据此决定重试、重新配对或提示。 */
@@ -160,6 +162,14 @@ export const METHOD = {
   approvalsAnswer: 'approvals.answer',
   questionsList: 'questions.list',
   questionsAnswer: 'questions.answer',
+  notificationsPending: 'notifications.pending',
+  notificationsAck: 'notifications.ack',
+  scheduleList: 'schedule.list',
+  scheduleCreate: 'schedule.create',
+  scheduleEdit: 'schedule.edit',
+  scheduleRun: 'schedule.run',
+  artifactsList: 'artifacts.list',
+  artifactsRead: 'artifacts.read',
 } as const
 
 export interface ActiveRunInfo {
@@ -170,6 +180,18 @@ export interface ActiveRunInfo {
   /** 断线恢复时的流式增量；持久消息仍以 SessionStore 为准。 */
   streamingText?: string
   streamingReasoning?: string
+}
+
+/** 设备可拉取的提醒条目；seq 单调递增，设备按它确认水位。 */
+export interface NotificationInfo {
+  seq: number
+  id: string
+  title: string
+  body: string
+  kind: string
+  at: string
+  taskId?: string
+  sessionId?: string
 }
 
 /** 工作区目录项：path 是回传给 fs.list 的不透明路径（主目录相对路径 / 附加目录绝对路径）。 */
@@ -264,6 +286,8 @@ export interface PairingCodeInfo {
   expiresAt: string
   /** 二维码内容，形如 sigma-remote://pair?... */
   payload: string
+  /** 电脑名：手机端多主机列表用它区分不同电脑。 */
+  hostName: string
   relayUrl?: string
   hostId: string
   protocolVersion: number

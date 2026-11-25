@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -43,6 +44,9 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.rounded.ArrowBack
@@ -84,6 +88,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
@@ -97,6 +102,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sigma.plus.remote.R
 import com.sigma.plus.remote.data.ApprovalUi
+import com.sigma.plus.remote.data.ArtifactDownload
+import com.sigma.plus.remote.data.ArtifactInfo
 import com.sigma.plus.remote.data.ChatState
 import com.sigma.plus.remote.data.ChatStep
 import com.sigma.plus.remote.data.ChatTool
@@ -121,12 +128,16 @@ fun ChatScreen(
     connection: ConnState,
     approvals: List<ApprovalUi>,
     questions: List<QuestionUi>,
+    artifacts: List<ArtifactInfo>,
+    downloads: Map<String, ArtifactDownload>,
     onBack: () -> Unit,
     onSend: (String) -> Unit,
     onCancel: () -> Unit,
     onSelectModel: (ModelInfo) -> Unit,
     onApproval: (String, Boolean) -> Unit,
     onQuestion: (QuestionUi, Map<String, Set<String>>, Map<String, String>) -> Unit,
+    onDownload: (ArtifactInfo) -> Unit,
+    onOpenArtifact: (ArtifactInfo) -> Unit,
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     var modelSheet by remember { mutableStateOf(false) }
@@ -136,7 +147,8 @@ fun ChatScreen(
     val liveText = if (chat.running) chat.streamingText else ""
     val typing = chat.running && chat.streamingText.isBlank() && chat.streamingReasoning.isBlank()
     val extra = (if (typing) 1 else 0) +
-        approvals.size + questions.size + (if (chat.error != null) 1 else 0)
+        approvals.size + questions.size + (if (artifacts.isEmpty()) 0 else 1) +
+        (if (chat.error != null) 1 else 0)
     val contentItems = chat.turns.size + extra
     // 尾部锚点：流式时滚到它才是「滚到底」，否则 item 顶部对齐会把新内容顶出屏幕。
     val tailIndex = contentItems
@@ -241,6 +253,16 @@ fun ChatScreen(
                             onSubmit = onQuestion,
                         )
                     }
+                    if (artifacts.isNotEmpty()) {
+                        item(key = "artifacts") {
+                            ArtifactSection(
+                                artifacts = artifacts,
+                                downloads = downloads,
+                                onDownload = onDownload,
+                                onOpen = onOpenArtifact,
+                            )
+                        }
+                    }
                     chat.error?.let { message ->
                         item { ErrorCard(message) }
                     }
@@ -299,6 +321,151 @@ fun ChatScreen(
             }
         }
     }
+}
+
+@Composable
+private fun ArtifactSection(
+    artifacts: List<ArtifactInfo>,
+    downloads: Map<String, ArtifactDownload>,
+    onDownload: (ArtifactInfo) -> Unit,
+    onOpen: (ArtifactInfo) -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Outlined.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "可下载文件",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "${artifacts.size} 个",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            for (item in artifacts) {
+                ArtifactRow(
+                    artifact = item,
+                    state = downloads[item.id] ?: ArtifactDownload.Idle,
+                    onDownload = { onDownload(item) },
+                    onOpen = { onOpen(item) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtifactRow(
+    artifact: ArtifactInfo,
+    state: ArtifactDownload,
+    onDownload: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = artifactIcon(artifact.kind),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = artifact.label,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = when (state) {
+                    is ArtifactDownload.Failed -> state.message
+                    is ArtifactDownload.Done -> "已保存到下载目录"
+                    else -> "${artifact.sizeLabel} · ${artifactKindLabel(artifact.kind)}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (state is ArtifactDownload.Failed) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        when (state) {
+            is ArtifactDownload.Running -> Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(
+                    progress = { state.percent / 100f },
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "${state.percent}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            is ArtifactDownload.Done -> OutlinedButton(
+                onClick = onOpen,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+            ) {
+                Text("打开", fontSize = 13.sp)
+            }
+            else -> OutlinedButton(
+                onClick = onDownload,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+            ) {
+                Text(if (state is ArtifactDownload.Failed) "重试" else "下载", fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+private fun artifactIcon(kind: String): ImageVector = when (kind) {
+    "image" -> Icons.Outlined.Image
+    "video" -> Icons.Outlined.Movie
+    "audio" -> Icons.Outlined.Audiotrack
+    "archive" -> Icons.Outlined.FolderZip
+    else -> Icons.Outlined.Description
+}
+
+private fun artifactKindLabel(kind: String): String = when (kind) {
+    "image" -> "图片"
+    "video" -> "视频"
+    "audio" -> "音频"
+    "archive" -> "压缩包"
+    else -> "文档"
 }
 
 @Composable

@@ -1,0 +1,36 @@
+{
+  "id": "tool-deliver",
+  "name": "产物交付",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "deliver_file 工具与产物清单：把文档、图片、音视频、压缩包交付给手机端下载；代码与中间文件一律不推",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "session", "rpc", "paths", "events", "workspace"],
+  "permissions": ["rpc:tool-deliver:*", "service:tools", "service:session"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "allowExtensions": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": [],
+        "title": "允许交付的扩展名",
+        "description": "留空使用内置清单（文档 / 图片 / 音视频 / 压缩包）；填了就只认这里的"
+      },
+      "maxFileBytes": {
+        "type": "integer",
+        "default": 524288000,
+        "title": "单个文件上限（字节）",
+        "description": "默认 500MB；超过则拒绝交付"
+      },
+      "maxPerSession": {
+        "type": "integer",
+        "default": 50,
+        "title": "每个会话最多保留的产物条数",
+        "description": "超出后丢弃最早的记录，文件本身不动"
+      }
+    }
+  }
+}

@@ -24,11 +24,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,6 +60,7 @@ fun SettingsScreen(
     onRefresh: () -> Unit,
 ) {
     LaunchedEffect(Unit) { onRefresh() }
+    val context = LocalContext.current
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -85,6 +88,31 @@ fun SettingsScreen(
                         Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
                     }
                 }
+            }
+        }
+
+        item(key = "reminder") {
+            SectionCard(title = "提醒与保活") {
+                Text(
+                    text = "锁屏看不到提醒时，通常是系统里这个应用的「锁屏通知」被关掉了。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { openNotificationSettings(context) }) {
+                        Text("通知设置")
+                    }
+                    OutlinedButton(onClick = { requestIgnoreBattery(context) }) {
+                        Text("电池优化白名单")
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "小米/红米还需要：设置 → 应用设置 → 应用管理 → Sigma Plus → 自启动（打开）、省电策略（无限制）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
@@ -154,6 +182,34 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+/** 跳到系统的本应用通知设置：锁屏通知、横幅、声音都在这一页。 */
+private fun openNotificationSettings(context: android.content.Context) {
+    val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
+        .onFailure { openAppDetails(context) }
+}
+
+/** 国产 ROM 没有统一的电池优化入口，退回应用详情页让用户自己找省电策略。 */
+private fun requestIgnoreBattery(context: android.content.Context) {
+    val intent = android.content.Intent(
+        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        android.net.Uri.parse("package:${context.packageName}"),
+    ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+    runCatching { context.startActivity(intent) }
+        .onFailure { openAppDetails(context) }
+}
+
+private fun openAppDetails(context: android.content.Context) {
+    val intent = android.content.Intent(
+        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        android.net.Uri.parse("package:${context.packageName}"),
+    ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+    runCatching { context.startActivity(intent) }
 }
 
 @Composable

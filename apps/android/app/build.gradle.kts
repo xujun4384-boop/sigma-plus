@@ -64,5 +64,8 @@ dependencies {
     implementation(libs.markwon.ext.strikethrough)
     implementation(libs.markwon.linkify)
 
+    // 扫码配对：嵌入式 ZXing，不依赖 Google Play 服务，国内机型可用。
+    implementation(libs.zxing.android.embedded)
+
     debugImplementation(libs.compose.ui.tooling)
 }

@@ -99,6 +99,14 @@
       "path": "plugins/tool-subagent"
     },
     {
+      "id": "tool-deliver",
+      "path": "plugins/tool-deliver"
+    },
+    {
+      "id": "notify-desktop",
+      "path": "plugins/notify-desktop"
+    },
+    {
       "id": "project-memory",
       "path": "plugins/project-memory"
     },

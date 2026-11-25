@@ -101,6 +101,8 @@ class RemoteClient(
     private var pairLink: PairingLink? = null
 
     fun start() {
+        // 配对进行中不能被后台服务的「恢复正常连接」插进来抢走 socket。
+        if (mode == Mode.Pair) return
         if (!prefs.hasPairing) {
             _state.value = ConnState.Disconnected
             return
@@ -122,7 +124,7 @@ class RemoteClient(
         _state.value = ConnState.Disconnected
     }
 
-    suspend fun pair(link: PairingLink, deviceName: String) {
+    suspend fun pair(link: PairingLink) {
         closedByUser = false
         reconnectJob?.cancel()
         reconnectJob = null
@@ -141,7 +143,13 @@ class RemoteClient(
 
         openSocket()
         Log.d(TAG, "pair: waiting for pairResult")
-        val pairResult = withTimeout(45_000) { pairWaiter.await() }
+        val pairResult = try {
+            withTimeout(45_000) { pairWaiter.await() }
+        } catch (error: Exception) {
+            // 配对没成功就把模式退回 None，否则后台服务再也不会尝试重连。
+            if (mode == Mode.Pair) mode = Mode.None
+            throw error
+        }
         Log.d(TAG, "pair: pairResult ok=${pairResult.bool("ok")}")
         if (pairResult.bool("ok") != true) {
             val error = pairResult.obj("error")
@@ -155,10 +163,19 @@ class RemoteClient(
             ?: throw IllegalStateException("配对结果缺少 deviceToken")
 
         // 先落盘设备令牌：即使 ready 帧丢失，也能用 hello 重新认证。
-        prefs.savePairing(link.relayUrl, link.hostId, deviceId, deviceToken, deviceName)
+        // 一台手机可以绑多台电脑，这里按 hostId 新增/更新，并把它设为当前电脑。
+        prefs.saveHost(
+            PairedHost(
+                hostId = link.hostId,
+                relayUrl = link.relayUrl,
+                deviceId = deviceId,
+                deviceToken = deviceToken,
+                name = link.name.orEmpty(),
+            ),
+        )
         token = deviceToken
         mode = Mode.Hello
-        _state.value = ConnState.Connected("Sigma Plus")
+        _state.value = ConnState.Connected(link.name?.takeIf { it.isNotBlank() } ?: "Sigma Plus")
         try {
             withTimeout(15_000) { readyWaiter.await() }
             Log.d(TAG, "pair: ready received")
@@ -166,6 +183,26 @@ class RemoteClient(
             Log.w(TAG, "pair: ready timeout, keep paired and reconnect", error)
         }
         reconnectAttempt = 0
+    }
+
+    /**
+     * 切换到另一台已绑定的电脑：该主机的令牌与水位都在 Prefs 里，换过去重连即可。
+     * 旧连接的 close 回调会因为 socket 身份不匹配被忽略，不会抢着重连。
+     */
+    fun switchTo(hostId: String) {
+        if (prefs.activeHostId == hostId) return
+        prefs.setActiveHost(hostId) ?: return
+        closedByUser = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        val current = socket
+        socket = null
+        current?.close(1000, "switch host")
+        mode = Mode.None
+        failWaiters("切换电脑")
+        reconnectAttempt = 0
+        lastSeq = prefs.lastSeq
+        connectHello()
     }
 
     suspend fun rpc(method: String, params: JsonObject? = null): JsonElement {
@@ -238,6 +275,7 @@ class RemoteClient(
 
     private inner class Listener : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (webSocket !== socket) return
             Log.d(TAG, "onOpen mode=$mode")
             when (mode) {
                 Mode.Pair -> sendPair(webSocket)
@@ -247,21 +285,25 @@ class RemoteClient(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (webSocket !== socket) return
             Log.d(TAG, "onMessage: ${text.take(120)}")
             handleMessage(text)
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (webSocket !== socket) return
             Log.d(TAG, "onMessage(binary): ${bytes.size} bytes")
             handleMessage(bytes.utf8())
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (webSocket !== socket) return
             Log.w(TAG, "onClosed code=$code reason=$reason")
             handleClosed(code, reason)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (webSocket !== socket) return
             Log.w(TAG, "onFailure: ${t.message}", t)
             handleFailure(t)
         }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.sigma.plus.remote.data.Prefs
 import com.sigma.plus.remote.data.RemoteClient
 import com.sigma.plus.remote.data.RemoteRepository
+import com.sigma.plus.remote.service.NotificationCenter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,7 +17,13 @@ class AppContainer(context: Context) {
     val prefs = Prefs(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val client = RemoteClient(prefs, scope)
-    val repository = RemoteRepository(prefs, client, scope)
+    val repository = RemoteRepository(prefs, client, scope, appContext)
+    /** 定时任务提醒：连接建立时补拉、实时事件到达时弹通知。 */
+    val notifications = NotificationCenter(appContext, client)
+
+    /** 界面是否在前台：用于决定是否把提醒转成系统通知（目前始终提示）。 */
+    @Volatile
+    var isForeground: Boolean = false
 
     private val _themeMode = MutableStateFlow(prefs.themeMode)
     /** 外观模式：auto / light / dark，设置页改完立即生效。 */

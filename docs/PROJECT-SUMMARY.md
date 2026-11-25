@@ -25,8 +25,9 @@ Sigma_Plus/
 │   ├── MCP                   mcp-client / mcp-catalog
 │   ├── Python 运行时          python-bridge / python-echo
 │   ├── 工具能力               tool-fs / tool-shell / tool-skill / tool-subagent / tool-todo /
-│   │                         tool-ask-user / terminal / schedule / workspace
+│   │                         tool-ask-user / tool-deliver / terminal / schedule / workspace
 │   ├── 执行安全               shell-guard（放行/拒绝/审批判定）/ sandbox-windows-acl（Windows 受限令牌，默认关闭）
+│   ├── 桌面集成               notify-desktop（任务结束弹系统通知；非 Electron 宿主静默跳过）
 │   ├── 上下文与记忆           context-budget / context-compaction / client-memory-prompt / project-memory
 │   ├── 技能与市场             skill-filesystem / plugin-market
 │   ├── 远程与语音             remote-access / voice-input / voice-local
@@ -119,18 +120,21 @@ Sigma_Plus/
   - 文件与工作区：`workspace:get/choose/extras:list/extras:add/extras:remove`、`fs:list/read/read-base64/get-url/write/create-file/mkdir/rename/delete/copy/move/convert-pptx`、`shell:show-item/open-path/open-external`、`clipboard:write`；
   - 工具与窗口：`tools:list/invoke`、`window:*`。
 - 内核在插件配置变更后就地重建（`reloadKernel`），无需重启应用。
+- 任务完成通知由 `plugins/notify-desktop` 提供（不在底座）：装饰 `agent.run` 监听 `turn/end`，窗口不在前台时弹系统通知（完成 / 失败），正文取会话首条用户消息；取消、超步数、子代理子会话、无窗口都不弹。Electron 能力用 `createRequire(import.meta.url)('electron')` 取，非 Electron 宿主（CLI / Web）自动跳过；只在 `agent.run === 自己那层包装` 时撤销，不会误删远程桥接的包装。
 
 ## 6. 远程访问（手机端）
 
 **链路**：手机 App ↔ 公网中转 `apps/relay` ↔ 电脑端 `plugins/remote-access` 网关。网关默认只监听 `127.0.0.1:17890`，也可连 wss 中转（host 主动连 `/tunnel`，设备连 `/device?hostId=`，host 再开 `/channel?token=`）。中转单帧上限 32MB（`RELAY_MAX_FRAME_MB`）——大会话的 `sessions.read` 是一整帧回包，4MB 会被直接判死（1009）。
 
-**配对与令牌**：电脑端生成一次性配对码 → 手机扫码/粘贴 `sigma-remote://pair?relay&host&code` → 换设备令牌（只存哈希，落在 `.sigma-plus/remote/state.json`）。支持设备吊销，吊销即断连。
+**配对与令牌**：电脑端生成一次性配对码 → 手机扫码或粘贴 `sigma-remote://pair?v&host&name&code&relay` → 换设备令牌（只存哈希，落在 `.sigma-plus/remote/state.json`）。二维码里的 `name` 是电脑名（`hostName` 或系统主机名），手机端在首次连接前就能在列表里认出它。支持设备吊销，吊销即断连。
+
+**多设备**：一台电脑可绑多台手机（`devices` 数组，中转默认单机上限 8）；一台手机也可绑多台电脑——凭据、事件水位 `lastSeq/hostEpoch`、上次会话与模型选择全部按 `hostId` 分开存，切换主机只换连接，不会串台。
 
 **协议**（`plugins/remote-access/src/protocol.ts`）
 - 帧：`hello / pair / rpc / ping` → `ready / rpcResult / pairResult / event / error / pong`。
 - `ready.epoch` 标识宿主进程的事件流。宿主重启后事件 `seq` 从 1 重来，手机发现 epoch 变化就清零本地水位，否则新事件会被「seq <= lastSeq」当成重复全部丢掉。
-- 事件 topic：`agent/event`、`agent/delta`、`agent/stream`、`agent/state`、`approval/request|settled`、`question/request|pending|settled`、`session/deleted`、`workspace/changed`。
-- RPC：`status`、`pairing.*`、`models.list`、`sessions.list/read/delete`、`agent.run/cancel/active/subscribe`、`approvals.*`、`questions.*`、`workspace.state/select/addExtra/removeExtra`、`fs.list/browse`、`settings.data`。
+- 事件 topic：`agent/event`、`agent/delta`、`agent/stream`、`agent/state`、`approval/request|settled`、`question/request|pending|settled`、`session/deleted`、`workspace/changed`、`notification/arrived`、`artifact/delivered`。
+- RPC：`status`、`pairing.*`、`models.list`、`sessions.list/read/delete`、`agent.run/cancel/active/subscribe`、`approvals.*`、`questions.*`、`workspace.state/select/addExtra/removeExtra`、`fs.list/browse`、`settings.data`、`notifications.pending/ack`、`schedule.list/create/edit/run`、`artifacts.list/read`。
 
 **运行登记（AgentBridge，唯一事实来源）**：装饰 `agent.run`，把任意来源（桌面/手机）的事件同时转给两端；`runId` 由手机生成并被复用；`activeRuns()` 带 `streamingText/streamingReasoning` 快照用于断线恢复；同一会话互斥（`SESSION_BUSY`）；取消两端可用；手机关掉 App 不影响电脑继续跑。桌面通过 `agent.subscribe` 复用同一事件源，未装该插件时回退原有本地 IPC。
 
@@ -139,7 +143,12 @@ Sigma_Plus/
 **桌面面板**：`ui-remote-access`（配对码二维码、设备列表、启停网关）不在仓库 profile 里，是通过市场装到 `<home>/plugins` 后由 UI 加载器的 `extraDirs` 加载的；网关本身由 `profile.json` 的 `remote-access.autoStart` 启动。
 
 **手机 App**（`apps/android`，Jetpack Compose，minSdk 26 / targetSdk 35）
-- 连接：OkHttp WebSocket；事件进单消费者 Channel，分发成功后才推进 `lastSeq`（断线重放不交错）；断线自动重连。
+- 配对：嵌入式 ZXing 扫码（不依赖 Google Play 服务）或粘贴链接，扫码结果一律「添加到列表」；底部「电脑」页管理多台主机（切换 / 解绑 / 当前标记）。
+- 定时任务提醒：`RemoteBackgroundService` 常驻（`dataSync` 前台服务、IMPORTANCE_MIN 通知）保持到「当前电脑」的连接；`ReminderAlarm` 每 30s 精确唤醒（Doze 下系统降到约 9 分钟）调用 `ReminderPuller` 用一条短连接补拉积压；`BootReceiver` 开机恢复。提醒队列存在电脑端 `remote/notifications.json`，按设备确认水位；只有当前选中的电脑会投递，其余电脑的通知自然积压。通知走 `sigma_reminder` 高重要性渠道，Android 13+ 启动时申请 `POST_NOTIFICATIONS`。
+- 定时任务页：列出电脑端全部任务（时间描述在手机端由 `timing` 翻译成中文），支持新建（一次 / 每天 / 每周 / 间隔 + 提醒开关）、暂停/启用、立即执行、删除；cron 与指定会话等复杂规则仍留给电脑端。
+- 产物交付：电脑端 `tool-deliver` 提供 `deliver_file` 工具（文档 / 图片 / 音视频 / 压缩包；代码、配置、md/json 一律拒绝），并从每轮工具 `changes` 兜底推导；清单里带绝对路径、大小与种类，字节由 `artifacts.read` 按 4MB 分块（base64）回到手机。手机在会话页底部显示「可下载文件」卡片，下载落进系统 `Download/Sigma Plus`（API 29+ 走 MediaStore，低版本走 App 私有下载目录 + FileProvider），带百分比进度，完成后可直接用系统应用打开。
+- 桌面端定时任务面板同样是「简单 + 高级」：常驻只放名称 / 指令 / 规则（一次=多少分钟后、每天 / 每周=时间、间隔=分钟）/ 到点提醒；Cron、投递目标、会话、工作目录收进「高级」折叠区。
+- 连接：OkHttp WebSocket；事件进单消费者 Channel，分发成功后才推进 `lastSeq`（断线重放不交错）；断线自动重连；切换主机时旧连接回调按 socket 身份丢弃。
 - 会话列表：状态图标（运行/完成/中断/失败，两端同一判定）；时间与「N 条消息」由电脑端计算（`updatedAtLabel`、对话消息数 = 用户输入 + 助手可见回复，不含工具结果与注入上下文）；右滑露出半宽删除按钮 → 点击 → 确认框，删除结果两端同步。
 - 聊天：灰色用户气泡、SIGMA 头部 + 品牌图标、Markdown 渲染（落盘后 Markwon，流式期间用纯文本避免逐 token 重排闪烁）、过程区（思考/旁白/工具）默认展开且结束自动折叠、LLM 调用次数、尾部统计（时长 / token / tok/s / 上下文环）与 write/edit 改动行数；只有贴底时才自动跟随滚动。
 - 导航：底部 任务 / 定时任务（占位）/ 设置 / 工作区 / 我的（占位）；会话页全屏，左→右滑返回，页面切换有双向滑动过渡，点空白收起键盘。
@@ -163,6 +172,8 @@ Sigma_Plus/
 | `diff-snapshots/` | 每轮改动前的文件快照（供 `ui-diff` 比对） |
 | `models/`、`runtimes/` | 本地模型与外部 runtime 的缓存目录 |
 | `remote/state.json` | 远程访问：host 令牌、hostId、实际监听地址、已配对设备（只存令牌哈希）与中转状态 |
+| `remote/notifications.json` | 定时任务提醒队列：按 seq 单调递增，每台设备记录已确认水位 |
+| `artifacts.json` | 产物交付记录（`deliver_file` 写入；`artifacts.list` 再与每轮 `changes` 合并去重） |
 | `.env` | 环境变量形式的凭据（只读） |
 
 ## 8. 命令
@@ -206,7 +217,17 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 15. **列表顶部一大片空白** → 外层首页 Scaffold 已处理系统栏，内层 Scaffold 默认又加一次、再叠 `statusBarsPadding()` 就成了三重。内层设 `contentWindowInsets = WindowInsets(0)`。
 16. **右滑删除一划就弹确认** → 用 `SwipeToDismissBox` 只能整条划走；改成自定义位移，松手停在半宽删除按钮上，点按钮才弹确认。
 17. **点文字收不起键盘** → 历史消息是 Markwon 的原生 TextView，会吃掉点击；在 Initial 阶段旁听指针事件（不消费）区分点击与滚动。
-18. **改了插件源码却没生效** → 运行时读的是 `.sigma-plus/plugins/remote-access` 副本，且桌面 main/preload 是 esbuild 产物，两者都要同步并重启。
+18. **改了插件源码却没生效** → 运行时读的是 `.sigma-plus/plugins/remote-access` 副本，且桌面 main/preload 是 esbuild 产物，两者都要同步并重启。反过来，**已在 `profiles/base.json` 注册的内置插件（如 `tool-deliver` / `notify-desktop`）不要复制到 `<home>/plugins`**：同 id 两份代码，改仓库不生效，排查时很迷惑。另外 `Copy-Item -Destination <已存在目录>` 会嵌套成 `remote-access/remote-access`，同步请用 `robocopy /MIR`。
+19. **进入扫码整屏横过来** → zxing 库自带的 `CaptureActivity` 在合并清单里写死 `screenOrientation="sensorLandscape"`。用 `PortraitCaptureActivity` 子类 + 清单里 `portrait` 覆盖，并在 `ScanOptions` 里 `setCaptureActivity` + `setOrientationLocked(true)`。
+20. **配对时被后台服务抢连接** → 进程启动后 `RemoteBackgroundService` 会调 `client.start()` 恢复旧连接；若与深链接配对同时发生，旧 socket 的 `ready` 会覆盖 `mode` 与 `hostId`，配对直接失败。`start()` 在 `Mode.Pair` 时必须直接返回，配对超时也要把 `mode` 退回 `None`，否则后续再也不会重连。
+21. **杀进程后收不到提醒** → 只能靠闹钟拉起：`setExactAndAllowWhileIdle`（需「闹钟和提醒」权限）+ 开机自启 + 电池优化白名单。用户手动「强行停止」后任何自建方案都失效，这是平台限制，不是实现问题。
+22. **闹钟拉不起前台服务导致整个进程崩溃** → Android 14+/15 禁止后台启动 `dataSync` 前台服务，`startForeground` 会抛 `ForegroundServiceStartNotAllowedException`。闹钟里改为 `goAsync` + `ReminderPuller` 短连接直接拉取；服务自身的 `startForeground` 也必须 try/catch，否则 `START_STICKY` 重启时同样会崩。
+23. **提醒一发出就被常驻通知顶掉** → 两者用了同一个通知 id（1），新提醒会覆盖前台服务通知、随即又被服务通知盖回去。提醒 id 从 10000 起单独编号。
+24. **解锁后能看到提醒、锁屏看不到** → 不是发送失败，而是国产 ROM 的**应用级锁屏通知开关**默认关闭（系统级 `lock_screen_show_notifications` 是开的）。手机端「设置 → 提醒与保活 → 通知设置」直接跳到该页；MIUI 路径是 应用管理 → Sigma Plus → 通知管理 → 锁屏通知。代码侧只能保证 `VISIBILITY_PUBLIC` + 高重要性渠道，无法代替用户开关。
+25. **通知渠道不能每次重建** → 删除渠道会连带清掉该渠道下的通知；服务重启时重建渠道会把还没看的提醒一起抹掉。只在渠道缺失时创建。
+26. **`hidden` 属性失效导致表单字段收不起来** → 作者样式 `.schedule-form label { display: flex }` 的优先级高于浏览器默认的 `[hidden] { display: none }`；`div`（如星期行）不受影响，只有 `label` 会暴露问题。需要显式补 `.schedule-form [hidden] { display: none !important }`。
+27. **office 工具报 `Exceeds the limit (4300 digits) for integer string conversion: value has 25400 digits`** → 模型把字号写成 `"13pt"`，python-docx 的 `Pt()` 对字符串执行 `"13pt" * 12700`（字符串重复）再 `int()`。数值参数必须在 MCP 边界容错：`mcp/office/base.py` 的 `to_number()` 接受 `13` / `"13"` / `"13pt"` / `"13磅"` / `"1.5cm"`，`write_docx` / `edit_docx` 的 size、indent、line_spacing、space_before/after、level、col_widths 一律走它。
+28. **docx 技能提示「docx 已预装」但 `require('docx')` 找不到模块** → 那是市场里的 upstream `docx` 技能按 Anthropic 环境写的假设；本机没有 npm `docx` 包。Word 生成走 `mcp/office` 的 `write_docx`（python-docx）即可，不要让模型自己 `npm install`。另外应用内 docx 预览用 mammoth 转 HTML，**不保留字号/字体**，看起来「字号没生效」并不代表文件有问题。
 
 ## 10. 已知限制 / 下一步候选
 
@@ -218,7 +239,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - **生成脚本入库**：`presets.data.ts` 仍由临时脚本生成，建议落成 `scripts/gen-presets.ts` + npm 命令。
 - **启动动画**：固定 5.0s，后续可按需缩短或改成首屏就绪即切。
 - **手机端只读**：技能 / MCP / 内核工具只能看，不能启停或配置；文件树没有右键与编辑。
-- **占位页**：底部导航的「定时任务」「我的」是占位（桌面端定时任务已可用）。
+- **占位页**：底部导航的「设置」是只读展示，「我的」仍是占位。
+- **产物传输**：走现有 WS 分块（4MB/块，base64 后约 5.4MB），受中转单帧 32MB 与 `tool-deliver.maxFileBytes`（默认 500MB）限制；图片不做会话内联预览，大视频建议后续改 relay HTTP 流式。
+- **产物只发手机不落桌面**：桌面端目前没有产物清单面板。
 - **UI 骨架插件**：`ui-plugin-manager / ui-layout-inspector / ui-statusbar` 是最早期骨架，未挂进默认 profile。
 - **仓库卫生**：`apps/android`、`apps/relay`、`plugins/remote-access` 曾长期未提交，2026-11-25 才纳入版本管理；根目录的 `.tmp-sigma-*.png` 调试截图已清理。
 

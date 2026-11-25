@@ -17,8 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,7 @@ import kotlinx.coroutines.launch
 private sealed interface Screen {
     data object Home : Screen
     data object Chat : Screen
+    data object AddHost : Screen
 }
 
 private enum class HomeTab(
@@ -57,10 +59,10 @@ private enum class HomeTab(
     val hint: String,
 ) {
     Tasks("任务", Icons.Outlined.ChatBubbleOutline, ""),
-    Schedule("定时任务", Icons.Outlined.Schedule, "定时任务正在开发"),
+    Schedule("定时任务", Icons.Outlined.Schedule, ""),
     Settings("设置", Icons.Outlined.Settings, "设置正在开发"),
     Workspace("工作区", Icons.Outlined.FolderOpen, ""),
-    Profile("我的", Icons.Outlined.Person, "个人中心正在开发"),
+    Hosts("电脑", Icons.Outlined.Computer, ""),
 }
 
 @Composable
@@ -85,11 +87,24 @@ fun AppRoot(initialLink: String? = null) {
     val workspaceLoading by vm.workspaceLoading.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val settingsLoading by vm.settingsLoading.collectAsStateWithLifecycle()
+    val schedule by vm.schedule.collectAsStateWithLifecycle()
+    val scheduleLoading by vm.scheduleLoading.collectAsStateWithLifecycle()
+    val artifacts by vm.artifacts.collectAsStateWithLifecycle()
+    val artifactDownloads by vm.artifactDownloads.collectAsStateWithLifecycle()
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
+    val hosts by vm.hosts.collectAsStateWithLifecycle()
+    val activeHostId by vm.activeHostId.collectAsStateWithLifecycle()
+    val addedHostId by vm.addedHostId.collectAsStateWithLifecycle()
+
+    val activeHost = remember(hosts, activeHostId) {
+        hosts.firstOrNull { it.hostId == activeHostId } ?: hosts.firstOrNull()
+    }
 
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     var tab by remember { mutableStateOf(HomeTab.Tasks) }
-    var autoPairHandled by remember { mutableStateOf(false) }
+    // 深链接只处理一次；旋转重建不会拿已经消费掉的配对码再配一遍。
+    var handledLink by rememberSaveable { mutableStateOf<String?>(null) }
+    var pairedFromLink by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
@@ -114,14 +129,30 @@ fun AppRoot(initialLink: String? = null) {
         }
     }
 
+    // 深链接始终按「添加一台电脑」处理：已绑定时是追加，不再覆盖原有配对。
     LaunchedEffect(initialLink, paired) {
-        if (!paired && !autoPairHandled) {
-            val link = initialLink?.let(::parsePairingLink)
-            if (link != null) {
-                autoPairHandled = true
-                vm.pair(link)
-            }
+        val raw = initialLink ?: return@LaunchedEffect
+        if (raw == handledLink) return@LaunchedEffect
+        val link = parsePairingLink(raw) ?: run {
+            android.util.Log.w("SigmaRemote", "配对链接无法解析: $raw")
+            return@LaunchedEffect
         }
+        android.util.Log.d("SigmaRemote", "深链接配对: ${link.hostId}")
+        handledLink = raw
+        pairedFromLink = paired
+        vm.pair(link)
+    }
+
+    // 添加电脑成功后回到列表：新电脑的连接由 repository 自己完成，不阻塞界面。
+    // 首次配对（配对页直接进入）不改页签，仍然落在「任务」。
+    LaunchedEffect(addedHostId) {
+        if (addedHostId == null) return@LaunchedEffect
+        if (screen == Screen.AddHost || pairedFromLink) {
+            screen = Screen.Home
+            tab = HomeTab.Hosts
+        }
+        pairedFromLink = false
+        vm.consumeAddedHost()
     }
 
     if (!paired) {
@@ -193,8 +224,9 @@ fun AppRoot(initialLink: String? = null) {
                                 runningSessionId = if (chat.running) chat.sessionId else null,
                                 runningSessionIds = activeRuns.mapNotNull { it.sessionId }.toSet(),
                                 deviceName = vm.deviceName,
-                                relayUrl = vm.relayUrl,
-                                hostId = vm.hostId,
+                                hostName = activeHost?.displayName,
+                                relayUrl = activeHost?.relayUrl,
+                                hostId = activeHost?.hostId,
                                 onOpen = { session ->
                                     vm.openSession(session.id)
                                     screen = Screen.Chat
@@ -207,7 +239,7 @@ fun AppRoot(initialLink: String? = null) {
                                 onDelete = vm::deleteSession,
                                 onReconnect = vm::reconnect,
                                 onUnpair = {
-                                    vm.unpair()
+                                    activeHost?.hostId?.let(vm::removeHost)
                                     screen = Screen.Home
                                 },
                             )
@@ -235,6 +267,24 @@ fun AppRoot(initialLink: String? = null) {
                                     scope.launch { runCatching { vm.refreshSettings() } }
                                 },
                             )
+                            HomeTab.Schedule -> ScheduleScreen(
+                                tasks = schedule,
+                                loading = scheduleLoading,
+                                connection = connection,
+                                onRefresh = { scope.launch { vm.refreshSchedule() } },
+                                onCreate = { vm.createSchedule(it) },
+                                onToggle = { id, active -> scope.launch { vm.setScheduleActive(id, active) } },
+                                onRun = { id -> scope.launch { vm.runSchedule(id) } },
+                                onDelete = { id -> scope.launch { vm.deleteSchedule(id) } },
+                            )
+                            HomeTab.Hosts -> HostsScreen(
+                                hosts = hosts,
+                                activeHostId = activeHostId,
+                                connection = connection,
+                                onSwitch = vm::switchHost,
+                                onRemove = vm::removeHost,
+                                onAdd = { screen = Screen.AddHost },
+                            )
                             else -> PlaceholderTab(tab)
                         }
                     }
@@ -246,12 +296,22 @@ fun AppRoot(initialLink: String? = null) {
                     connection = connection,
                     approvals = approvals,
                     questions = questions,
+                    artifacts = artifacts,
+                    downloads = artifactDownloads,
                     onBack = backToHome,
                     onSend = vm::send,
                     onCancel = vm::cancel,
                     onSelectModel = vm::selectModel,
                     onApproval = vm::answerApproval,
                     onQuestion = vm::answerQuestion,
+                    onDownload = vm::downloadArtifact,
+                    onOpenArtifact = vm::openArtifact,
+                )
+                Screen.AddHost -> PairingScreen(
+                    pairing = pairing,
+                    error = error,
+                    onPair = vm::pair,
+                    onBack = { screen = Screen.Home },
                 )
             }
         }

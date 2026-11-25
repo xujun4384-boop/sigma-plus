@@ -59,6 +59,8 @@ interface CreateInput {
   cwd?: unknown
   /** kind=after 时的相对延迟秒数。 */
   afterSeconds?: unknown
+  /** 到点是否推送提醒；不传按 true 处理。 */
+  notify?: unknown
   /** 创建时的模型选择；后台执行沿用它，避免退到默认适配器。 */
   provider?: unknown
   model?: unknown
@@ -205,6 +207,7 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
       nextRun: next.toISOString(),
       createdAt: timestamp,
       updatedAt: timestamp,
+      notify: input.notify !== false,
       ...optionalRoute(input),
     }
     store.upsert(task)
@@ -233,6 +236,7 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
 
     if (input.title !== undefined) task.title = normalizeTitle(input.title)
     if (input.prompt !== undefined) task.prompt = normalizePrompt(input.prompt)
+    if (input.notify !== undefined) task.notify = input.notify !== false
     if (input.kind !== undefined) {
       const timing = normalizeTiming(timingFrom(input, now), now)
       task.timing = timing
@@ -295,6 +299,15 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
   async function deliver(task: ScheduleTask, now: Date, occurrence?: string): Promise<void> {
     if (disposed || running.has(task.id)) return
     running.add(task.id)
+    // 到点先广播提醒：手机端只依赖这条事件，不必等模型跑完。
+    events.emit('schedule/fired', {
+      id: task.id,
+      title: task.title,
+      prompt: task.prompt,
+      notify: task.notify !== false,
+      at: now.toISOString(),
+      ...(task.target.kind === 'new' ? {} : { sessionId: task.target.sessionId }),
+    })
     const text = `[定时任务] ${task.title}\n${task.prompt}`
     const route = {
       ...(task.provider ? { provider: task.provider } : {}),
@@ -558,6 +571,7 @@ function registerTools(ctx: Context, tools: ToolRegistry, bridge: ToolBridge): v
       ...TIMING_FIELDS,
       kind: { ...KIND_FIELD, required: true },
       ...TARGET_FIELDS,
+      notify: { type: 'boolean', description: '到点是否推送提醒，默认 true' },
     },
     async execute(args, exec) {
       try {
@@ -608,6 +622,7 @@ function registerTools(ctx: Context, tools: ToolRegistry, bridge: ToolBridge): v
       prompt: { type: 'string', description: '新的指令' },
       ...TIMING_FIELDS,
       ...TARGET_FIELDS,
+      notify: { type: 'boolean', description: '到点是否推送提醒' },
     },
     async execute(args) {
       try {
@@ -635,6 +650,7 @@ function asCreateInput(args: Record<string, unknown>): CreateInput {
     targetKind: args.target_kind,
     sessionId: args.session_id,
     cwd: args.cwd,
+    notify: args.notify,
   }
 }
 

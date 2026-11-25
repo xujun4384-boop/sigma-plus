@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- ArtifactDownloader 在 Android 10 以下把产物写到这个目录 -->
+    <external-files-path name="downloads" path="Download/" />
+</paths>

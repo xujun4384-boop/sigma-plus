@@ -1,0 +1,8 @@
+{
+  "name": "@sigma-plus/plugin-tool-deliver",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "description": "把产物交付给手机端的工具与清单"
+}

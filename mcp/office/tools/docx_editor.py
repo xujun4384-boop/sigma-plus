@@ -7,7 +7,7 @@ import os
 import re
 import shutil
 from typing import Any
-from base import BaseTool, ToolParameter, ToolResult
+from base import BaseTool, ToolParameter, ToolResult, to_number
 from docx_text import get_paragraph_full_text, get_cell_full_text, accept_all_revisions
 
 
@@ -325,7 +325,7 @@ class EditDocxTool(BaseTool):
                 run.font.name = changes['font_name']
                 run._element.rPr.rFonts.set(qn('w:eastAsia'), changes['font_name'])
             if 'font_size' in changes:
-                run.font.size = Pt(changes['font_size'])
+                run.font.size = Pt(to_number(changes['font_size'], 14))
             if 'bold' in changes:
                 run.font.bold = changes['bold']
             if 'color' in changes:

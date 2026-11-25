@@ -29,12 +29,22 @@ object Methods {
     const val FS_LIST = "fs.list"
     const val FS_BROWSE = "fs.browse"
     const val SETTINGS_DATA = "settings.data"
+    const val SCHEDULE_LIST = "schedule.list"
+    const val SCHEDULE_CREATE = "schedule.create"
+    const val SCHEDULE_EDIT = "schedule.edit"
+    const val SCHEDULE_RUN = "schedule.run"
+    const val NOTIFICATIONS_PENDING = "notifications.pending"
+    const val NOTIFICATIONS_ACK = "notifications.ack"
+    const val ARTIFACTS_LIST = "artifacts.list"
+    const val ARTIFACTS_READ = "artifacts.read"
 }
 
 data class PairingLink(
     val relayUrl: String,
     val hostId: String,
     val code: String,
+    /** 电脑名：二维码里带上的，用于多主机列表在首次连接前就能显示。 */
+    val name: String? = null,
 )
 
 fun parsePairingLink(text: String): PairingLink? {
@@ -45,7 +55,8 @@ fun parsePairingLink(text: String): PairingLink? {
     val host = uri.getQueryParameter("host")?.trim().orEmpty()
     val code = uri.getQueryParameter("code")?.trim().orEmpty()
     if (relay.isEmpty() || host.isEmpty() || code.isEmpty()) return null
-    return PairingLink(relayUrl = relay, hostId = host, code = code)
+    val name = uri.getQueryParameter("name")?.trim()?.takeIf { it.isNotEmpty() }
+    return PairingLink(relayUrl = relay, hostId = host, code = code, name = name)
 }
 
 fun normalizePairingCode(code: String): String = code.filter { it.isLetterOrDigit() }.uppercase()
@@ -113,8 +124,7 @@ data class BrowseInfo(
 )
 
 /** 设置页只读快照：技能、MCP 服务、内核工具，全部来自电脑端当前状态。 */
-data class ToolInfo(
-    val name: String,
+data class ToolInfo(    val name: String,
     val description: String,
 )
 

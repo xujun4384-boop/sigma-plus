@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto'
+import { hostname } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import type {
   Agent,
   ApprovalBroker,
   Context,
+  CredentialStore,
   JsonSchema,
   KernelPaths,
   LlmRouter,
@@ -23,6 +25,8 @@ import { RemoteHub } from './hub.ts'
 import { RelayClient, type RelayStatus } from './relay-client.ts'
 import { RemoteServer } from './server.ts'
 import { RemoteStateStore } from './store.ts'
+import { NotificationStore } from './notify-store.ts'
+import { resolveSetting } from './settings.ts'
 import {
   ERROR_CODE,
   HOST_NAME,
@@ -50,9 +54,19 @@ export interface RemoteAccessConfig {
   host?: string
   port?: number
   token?: string
+  hostName?: string
   relayUrl?: string
+  relayUrlEnv?: string
+  relayUrlKey?: string
   hostKey?: string
+  hostKeyEnv?: string
+  hostKeyKey?: string
 }
+
+/** 中转地址与主机密钥的默认凭据引用名；配置里可改，保持与 relay 部署一致。 */
+const DEFAULT_RELAY_URL_ENV = 'SIGMA_RELAY_URL'
+const DEFAULT_HOST_KEY_ENV = 'SIGMA_RELAY_HOST_KEY'
+const HOST_VERSION = '0.1.0'
 
 export const Config: JsonSchema = {
   type: 'object',
@@ -83,17 +97,47 @@ export const Config: JsonSchema = {
       title: '访问令牌',
       description: '留空时首次启动自动生成并保存到 remote/state.json',
     },
+    hostName: {
+      type: 'string',
+      default: '',
+      title: '电脑名称',
+      description: '手机端列表里显示的名字；留空使用系统主机名',
+    },
     relayUrl: {
       type: 'string',
       default: '',
       title: '中转地址',
-      description: '例如 wss://relay.example.com；留空表示不连接中转',
+      description: '例如 wss://relay.example.com；留空时按引用从凭据/环境变量读取',
+    },
+    relayUrlEnv: {
+      type: 'string',
+      default: DEFAULT_RELAY_URL_ENV,
+      title: '中转地址的环境变量名',
+      description: '中转地址留空时读取该变量（也读 .env）',
+    },
+    relayUrlKey: {
+      type: 'string',
+      default: '',
+      title: '中转地址的托管凭据名',
+      description: '设置 → 模型/凭据里保存的键名，优先级高于环境变量',
     },
     hostKey: {
       type: 'string',
       default: '',
       title: '中转主机密钥',
-      description: '与中转服务 RELAY_HOST_KEY 保持一致；不要泄露',
+      description: '与中转服务 RELAY_HOST_KEY 保持一致；留空时按引用从凭据/环境变量读取',
+    },
+    hostKeyEnv: {
+      type: 'string',
+      default: DEFAULT_HOST_KEY_ENV,
+      title: '主机密钥的环境变量名',
+      description: '主机密钥留空时读取该变量（也读 .env）',
+    },
+    hostKeyKey: {
+      type: 'string',
+      default: '',
+      title: '主机密钥的托管凭据名',
+      description: '设置里保存的键名，优先级高于环境变量',
     },
   },
 }
@@ -107,6 +151,7 @@ export const inject = [
   'workspace',
   'events',
   'paths',
+  'credentials',
   'rpc',
 ]
 
@@ -135,10 +180,14 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
   const events = ctx.require<EventBus>('events')
   const rpc = ctx.require<PluginRpcRegistry>('rpc')
   const agent = ctx.require<Agent>('agent')
+  const credentials = ctx.require<CredentialStore>('credentials')
   const logger = ctx.logger
 
   const store = new RemoteStateStore(join(paths.homeDir, 'remote', 'state.json'))
   await store.load()
+  // 提醒队列跟着电脑走：没被手机选中的那台，通知就在这里攒着。
+  const notifications = new NotificationStore(join(paths.homeDir, 'remote', 'notifications.json'))
+  await notifications.load()
 
   const hub = new RemoteHub()
   const bridge = new AgentBridge(hub, workspace, logger)
@@ -184,12 +233,56 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
   })
   ctx.effect(() => () => offWorkspaceChanged.dispose())
 
+  // 定时任务到点：先入队再广播。设备在线就实时弹，离线则留着等下次拉取。
+  const offScheduleFired = events.on<Record<string, unknown>>('schedule/fired', (payload) => {
+    if (!isRecord(payload) || payload.notify === false) return
+    const title = typeof payload.title === 'string' && payload.title ? payload.title : '定时任务'
+    const prompt = typeof payload.prompt === 'string' ? payload.prompt : ''
+    void notifications.enqueue({
+      title: `定时任务 · ${title}`,
+      body: prompt.length > 200 ? `${prompt.slice(0, 200)}…` : prompt,
+      kind: 'schedule',
+      at: typeof payload.at === 'string' ? payload.at : new Date().toISOString(),
+      ...(typeof payload.id === 'string' ? { taskId: payload.id } : {}),
+      ...(typeof payload.sessionId === 'string' ? { sessionId: payload.sessionId } : {}),
+    }).then((item) => {
+      hub.publish(TOPIC.notification, item)
+      logger.info(`已排队定时任务提醒: ${title}`)
+    }).catch((error: unknown) => {
+      logger.warn('写入定时任务提醒失败', error)
+    })
+  })
+  ctx.effect(() => () => offScheduleFired.dispose())
+
+  // 产物交付：在线设备立刻收到卡片，离线则等下次打开会话时再 list。
+  const offArtifact = events.on<Record<string, unknown>>(TOPIC.artifact, (payload) => {
+    hub.publish(TOPIC.artifact, payload)
+  })
+  ctx.effect(() => () => offArtifact.dispose())
+
   let server: RemoteServer | undefined
   let lastError: string | undefined
   let relay: RelayClient | undefined
   let relayError: string | undefined
-  const relayUrl = config.relayUrl?.trim() || ''
-  const hostKey = config.hostKey?.trim() || ''
+  const relayUrl = resolveSetting(
+    config.relayUrl,
+    {
+      ...(config.relayUrlKey?.trim() ? { key: config.relayUrlKey.trim() } : {}),
+      env: config.relayUrlEnv?.trim() || DEFAULT_RELAY_URL_ENV,
+    },
+    credentials,
+  )
+  const hostKey = resolveSetting(
+    config.hostKey,
+    {
+      ...(config.hostKeyKey?.trim() ? { key: config.hostKeyKey.trim() } : {}),
+      env: config.hostKeyEnv?.trim() || DEFAULT_HOST_KEY_ENV,
+    },
+    credentials,
+  )
+  /** 电脑名同时用于二维码与 ready 帧：手机端多主机列表靠它区分。 */
+  const hostName = config.hostName?.trim() || hostname() || HOST_NAME
+  const hostInfo = { name: hostName, version: HOST_VERSION, platform: process.platform }
   const PAIRING_TTL_MS = 5 * 60_000
   const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
   let activePairing: { code: string; expiresAt: number } | undefined
@@ -239,6 +332,7 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
     const params = new URLSearchParams({
       v: String(PROTOCOL_VERSION),
       host: store.state.hostId,
+      name: hostName,
       code: normalizePairingCode(code),
     })
     if (relayUrl) params.set('relay', relayUrl)
@@ -267,6 +361,7 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
       code,
       expiresAt: new Date(expiresAt).toISOString(),
       payload: pairingPayload(code),
+      hostName,
       ...(relayUrl ? { relayUrl } : {}),
       hostId: store.state.hostId,
       protocolVersion: PROTOCOL_VERSION,
@@ -357,7 +452,7 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
       hub,
       dispatch,
       logger,
-      hostInfo: { name: HOST_NAME, version: '0.1.0', platform: process.platform },
+      hostInfo,
       capabilities: ['stream', 'sessions', 'models', 'approvals', 'questions', 'pairing', 'devices'],
       onPair: pairDevice,
       onDeviceSeen: markDeviceSeen,
@@ -465,6 +560,22 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
         return questions.pending()
       case METHOD.questionsAnswer:
         return answerQuestion(questions, params)
+      case METHOD.notificationsPending:
+        return { items: notifications.pending(requireDeviceId(context), readLimit(params)) }
+      case METHOD.notificationsAck:
+        return ackNotifications(notifications, requireDeviceId(context), params)
+      case METHOD.scheduleList:
+        return rpc.invoke('schedule', 'list', params ?? {}, ctx)
+      case METHOD.scheduleCreate:
+        return rpc.invoke('schedule', 'create', params ?? {}, ctx)
+      case METHOD.scheduleEdit:
+        return rpc.invoke('schedule', 'edit', params ?? {}, ctx)
+      case METHOD.scheduleRun:
+        return rpc.invoke('schedule', 'run', params ?? {}, ctx)
+      case METHOD.artifactsList:
+        return rpc.invoke('tool-deliver', 'list', params ?? {}, ctx)
+      case METHOD.artifactsRead:
+        return rpc.invoke('tool-deliver', 'read', params ?? {}, ctx)
       default:
         throw new RemoteError(ERROR_CODE.unknownMethod, `未知方法: ${method}`)
     }
@@ -522,7 +633,7 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
         hub,
         dispatch,
         logger,
-        host: { name: HOST_NAME, version: '0.1.0', platform: process.platform },
+        host: hostInfo,
         capabilities: ['stream', 'sessions', 'models', 'approvals', 'questions', 'pairing', 'devices'],
         onPair: pairDevice,
         onDeviceSeen: markDeviceSeen,
@@ -765,6 +876,31 @@ function requireDirectoryParam(params: unknown): string {
   const path = directoryParam(params).trim()
   if (!path) throw new RemoteError(ERROR_CODE.badRequest, '缺少目录路径')
   return path
+}
+
+/** 提醒队列按设备确认水位：没有设备身份就无法判断「哪些还没看过」。 */
+function requireDeviceId(context: DispatchContext): string {
+  if (!context.deviceId) {
+    throw new RemoteError(ERROR_CODE.unauthorized, '该操作需要设备身份')
+  }
+  return context.deviceId
+}
+
+function readLimit(params: unknown): number {
+  const data = isRecord(params) ? params : {}
+  return clampInt(data.limit, 50, 1, 200)
+}
+
+async function ackNotifications(
+  store: NotificationStore,
+  deviceId: string,
+  params: unknown,
+): Promise<{ ok: boolean; seq: number }> {
+  const data = isRecord(params) ? params : {}
+  const seq = typeof data.seq === 'number' ? data.seq : Number(data.seq)
+  if (!Number.isFinite(seq)) throw new RemoteError(ERROR_CODE.badRequest, '缺少有效的 seq')
+  const next = await store.ack(deviceId, seq)
+  return { ok: true, seq: next }
 }
 
 /**

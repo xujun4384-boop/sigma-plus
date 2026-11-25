@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sigma.plus.remote.SigmaRemoteApp
+import com.sigma.plus.remote.data.ArtifactInfo
 import com.sigma.plus.remote.data.BrowseInfo
 import com.sigma.plus.remote.data.ChatState
 import com.sigma.plus.remote.data.FileEntry
@@ -12,6 +13,7 @@ import com.sigma.plus.remote.data.ModelInfo
 import com.sigma.plus.remote.data.PairingLink
 import com.sigma.plus.remote.data.QuestionUi
 import com.sigma.plus.remote.data.SessionSummary
+import com.sigma.plus.remote.service.RemoteBackgroundService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +29,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pairing = MutableStateFlow(false)
     val pairing: StateFlow<Boolean> = _pairing.asStateFlow()
+
+    /** 刚绑定成功的电脑：添加流程据此返回主机列表，而不是一直停在配对页。 */
+    private val _addedHostId = MutableStateFlow<String?>(null)
+    val addedHostId: StateFlow<String?> = _addedHostId.asStateFlow()
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
@@ -47,16 +53,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val workspaceLoading = repository.workspaceLoading
     val settings = repository.settings
     val settingsLoading = repository.settingsLoading
+    val schedule = repository.schedule
+    val scheduleLoading = repository.scheduleLoading
+    val artifacts = repository.artifacts
+    val artifactDownloads = repository.artifactDownloads
     val themeMode: StateFlow<String> = container.themeMode
+    val hosts = repository.hosts
+    val activeHostId = repository.activeHostId
 
     val deviceName: String = prefs.deviceName ?: Build.MODEL ?: "Android"
-    val relayUrl: String? = prefs.relayUrl
-    val hostId: String? = prefs.hostId
 
     init {
-        if (_paired.value) repository.connect()
+        if (_paired.value) {
+            repository.connect()
+            container.notifications.start()
+            RemoteBackgroundService.start(application)
+        }
         viewModelScope.launch {
             repository.error.collect { _error.value = it }
+        }
+        viewModelScope.launch {
+            repository.hosts.collect {
+                _paired.value = it.isNotEmpty()
+                // 解绑到一台不剩时不需要再常驻后台连接。
+                if (it.isEmpty()) RemoteBackgroundService.stop(application)
+            }
         }
     }
 
@@ -66,8 +87,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _error.value = null
         viewModelScope.launch {
             try {
-                repository.pair(link, deviceName)
+                repository.pair(link)
                 _paired.value = true
+                _addedHostId.value = link.hostId
+                // 绑定成功即开启后台待命，关掉界面也能收到提醒。
+                container.notifications.start()
+                RemoteBackgroundService.start(getApplication())
             } catch (error: Exception) {
                 _error.value = error.message ?: "配对失败"
             } finally {
@@ -76,10 +101,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun switchHost(hostId: String) {
+        repository.switchHost(hostId)
+        refreshHostState()
+    }
+
+    fun removeHost(hostId: String) {
+        repository.removeHost(hostId)
+        refreshHostState()
+    }
+
+    private fun refreshHostState() {
+        _paired.value = prefs.hasPairing
+        _error.value = null
+    }
+
+    fun consumeAddedHost() {
+        _addedHostId.value = null
+    }
+
     fun unpair() {
         repository.unpair()
-        _paired.value = false
-        _error.value = null
+        refreshHostState()
     }
 
     fun reconnect() {
@@ -160,8 +203,54 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repository.loadSettings()
     }
 
+    suspend fun refreshSchedule() {
+        repository.refreshSchedule()
+    }
+
+    /** 新建定时任务：字段与电脑端一致，手机只负责收集最简单的输入。 */
+    suspend fun createSchedule(payload: kotlinx.serialization.json.JsonObject) {
+        try {
+            repository.createSchedule(payload)
+        } catch (error: Exception) {
+            _error.value = error.message ?: "创建定时任务失败"
+        }
+    }
+
+    suspend fun setScheduleActive(id: String, active: Boolean) {
+        try {
+            repository.setScheduleActive(id, active)
+        } catch (error: Exception) {
+            _error.value = error.message ?: "更新定时任务失败"
+        }
+    }
+
+    suspend fun deleteSchedule(id: String) {
+        try {
+            repository.deleteSchedule(id)
+        } catch (error: Exception) {
+            _error.value = error.message ?: "删除定时任务失败"
+        }
+    }
+
+    suspend fun runSchedule(id: String) {
+        try {
+            repository.runSchedule(id)
+        } catch (error: Exception) {
+            _error.value = error.message ?: "执行定时任务失败"
+        }
+    }
+
     fun setThemeMode(mode: String) {
         container.setThemeMode(mode)
+    }
+
+    /** 产物下载 / 打开：状态由 repository 维护，界面只触发。 */
+    fun downloadArtifact(item: ArtifactInfo) {
+        repository.downloadArtifact(item)
+    }
+
+    fun openArtifact(item: ArtifactInfo) {
+        repository.openArtifact(item)
     }
 
     fun sessionLabel(session: SessionSummary): String = session.title

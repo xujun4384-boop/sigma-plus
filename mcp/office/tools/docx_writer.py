@@ -6,7 +6,7 @@ docx_writer skill - 创建 Word 文档 (.docx)
 content 模式直接写入正文，blocks 模式逐块控制排版；长文档由 subagent 先生成正文。
 """
 import os
-from base import BaseTool, ToolParameter, ToolResult
+from base import BaseTool, ToolParameter, ToolResult, to_number
 
 
 class WriteDocxTool(BaseTool):
@@ -109,7 +109,7 @@ class WriteDocxTool(BaseTool):
         from docx.oxml.ns import qn
         run.font.name = name
         run._element.rPr.rFonts.set(qn('w:eastAsia'), name)
-        run.font.size = Pt(size)
+        run.font.size = Pt(to_number(size, 14))
         run.font.bold = bold
         run.font.color.rgb = RGBColor(*(color or (0, 0, 0)))
 
@@ -124,10 +124,10 @@ class WriteDocxTool(BaseTool):
 
     def _set_para_format(self, para, indent=0.74, spacing=1.5, space_before=0, space_after=0, alignment=None):
         from docx.shared import Cm, Pt
-        para.paragraph_format.first_line_indent = Cm(indent)
-        para.paragraph_format.line_spacing = spacing
-        para.paragraph_format.space_before = Pt(space_before)
-        para.paragraph_format.space_after = Pt(space_after)
+        para.paragraph_format.first_line_indent = Cm(to_number(indent, 0.74))
+        para.paragraph_format.line_spacing = to_number(spacing, 1.5)
+        para.paragraph_format.space_before = Pt(to_number(space_before, 0))
+        para.paragraph_format.space_after = Pt(to_number(space_after, 0))
         if alignment:
             para.alignment = alignment
 
@@ -383,18 +383,16 @@ class WriteDocxTool(BaseTool):
 
     def _block_heading(self, doc, block: dict):
         text = block.get("text", "")
-        level = block.get("level", 1)
-        try:
-            level = max(1, min(9, int(level)))
-        except (TypeError, ValueError):
-            level = 1
+        level = int(to_number(block.get("level", 1), 1))
+        level = max(1, min(9, level))
         h = doc.add_heading(text, level=level)
         align = self._align_value(block.get("align"))
         if align is not None:
             h.alignment = align
         # 分级默认字号，block 显式传入的优先
         default_sizes = {1: 18, 2: 16, 3: 14, 4: 13, 5: 12, 6: 12, 7: 12, 8: 12, 9: 12}
-        size = block.get("size", default_sizes.get(level, 14))
+        default_size = default_sizes.get(level, 14)
+        size = to_number(block.get("size", default_size), default_size)
         font = block.get("font", "黑体")
         bold = block.get("bold", True)
         color = self._color_tuple(block.get("color"))
@@ -414,7 +412,7 @@ class WriteDocxTool(BaseTool):
         )
 
         default_font = block.get("font", "仿宋")
-        default_size = block.get("size", 14)
+        default_size = to_number(block.get("size", 14), 14)
         default_bold = block.get("bold", False)
         default_italic = block.get("italic", False)
         default_color = self._color_tuple(block.get("color"))
@@ -428,7 +426,7 @@ class WriteDocxTool(BaseTool):
                 self._set_font(
                     run,
                     r.get("font", default_font),
-                    r.get("size", default_size),
+                    to_number(r.get("size", default_size), default_size),
                     bold=r.get("bold", default_bold),
                     color=self._color_tuple(r.get("color")) or default_color,
                 )
@@ -454,7 +452,7 @@ class WriteDocxTool(BaseTool):
 
         table = doc.add_table(rows=len(rows), cols=cols, style='Table Grid')
         font = block.get("font", "微软雅黑")
-        size = block.get("size", 10)
+        size = to_number(block.get("size", 10), 10)
         header = block.get("header", True)
         header_color = self._color_tuple(block.get("header_color")) or (214, 228, 240)
         header_hex = "%02X%02X%02X" % header_color
@@ -479,10 +477,9 @@ class WriteDocxTool(BaseTool):
                     shading.set(qn('w:val'), 'clear')
                     cell._element.get_or_add_tcPr().append(shading)
                 if col_widths and ci < len(col_widths):
-                    try:
-                        cell.width = Cm(float(col_widths[ci]))
-                    except (TypeError, ValueError):
-                        pass
+                    width = to_number(col_widths[ci], 0)
+                    if width > 0:
+                        cell.width = Cm(width)
         doc.add_paragraph()  # 表后空行
 
     # ─── 文档类型生成 ───

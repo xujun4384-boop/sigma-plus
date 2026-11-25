@@ -76,6 +76,14 @@ const STYLE = `
 .schedule-day { display: inline-flex; align-items: center; gap: 3px; color: var(--text); }
 .schedule-hint { color: var(--text-muted); font-size: 11px; }
 .schedule-empty { color: var(--text-muted); padding: 6px 0; }
+.schedule-form label.schedule-inline { flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
+/* 作者样式里的 display 会盖掉 UA 的 [hidden]，切规则时字段就收不起来 */
+.schedule-form [hidden] { display: none !important; }
+.schedule-advanced {
+  display: flex; flex-direction: column; gap: 6px; padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.schedule-advanced > summary { cursor: pointer; color: var(--text-muted); font-size: 12px; }
 `
 
 const STATUS_LABEL: Record<Status, string> = {
@@ -86,8 +94,9 @@ const STATUS_LABEL: Record<Status, string> = {
 
 const WEEKDAYS: Array<[number, string]> = [[1, '一'], [2, '二'], [3, '三'], [4, '四'], [5, '五'], [6, '六'], [7, '日']]
 
+/** 常用四种时间规则；Cron 收进「高级」，避免新建时被术语挡住。 */
 const RULE_OPTIONS: Array<[string, string]> = [
-  ['at', '一次'], ['every', '固定间隔'], ['daily', '每天'], ['weekly', '每周'], ['cron', 'Cron'],
+  ['once', '一次（N 分钟后）'], ['daily', '每天'], ['weekly', '每周'], ['interval', '间隔'],
 ]
 
 const TARGET_OPTIONS: Array<[string, string]> = [
@@ -302,18 +311,16 @@ const plugin: UiPluginDefinition = {
 
       const renderForm = (): void => {
         if (!form) return
-        const kind = form.querySelector<HTMLSelectElement>('[name="kind"]')
-        if (!kind) return
-        const at = form.querySelector<HTMLElement>('[data-field="at"]')
-        const every = form.querySelector<HTMLElement>('[data-field="every"]')
+        const rule = form.querySelector<HTMLSelectElement>('[name="kind"]')?.value ?? 'once'
+        const cronOn = form.querySelector<HTMLInputElement>('[name="useCron"]')?.checked === true
+        const once = form.querySelector<HTMLElement>('[data-field="once"]')
+        const interval = form.querySelector<HTMLElement>('[data-field="interval"]')
         const time = form.querySelector<HTMLElement>('[data-field="time"]')
         const days = form.querySelector<HTMLElement>('[data-field="weekdays"]')
-        const cron = form.querySelector<HTMLElement>('[data-field="cron"]')
-        if (at) at.hidden = kind.value !== 'at'
-        if (every) every.hidden = kind.value !== 'every'
-        if (time) time.hidden = kind.value !== 'daily' && kind.value !== 'weekly'
-        if (days) days.hidden = kind.value !== 'weekly'
-        if (cron) cron.hidden = kind.value !== 'cron'
+        if (once) once.hidden = cronOn || rule !== 'once'
+        if (interval) interval.hidden = cronOn || rule !== 'interval'
+        if (time) time.hidden = cronOn || (rule !== 'daily' && rule !== 'weekly')
+        if (days) days.hidden = cronOn || rule !== 'weekly'
 
         const target = form.querySelector<HTMLSelectElement>('[name="targetKind"]')
         const sessionField = form.querySelector<HTMLElement>('[data-field="session"]')
@@ -352,25 +359,26 @@ const plugin: UiPluginDefinition = {
         }
         kindLabel.append(kind)
 
-        const atField = document.createElement('label')
-        atField.dataset.field = 'at'
-        atField.hidden = true
-        atField.textContent = '执行时间'
-        const at = document.createElement('input')
-        at.type = 'datetime-local'
-        at.name = 'at'
-        atField.append(at)
+        const onceField = document.createElement('label')
+        onceField.dataset.field = 'once'
+        onceField.textContent = '多少分钟后执行'
+        const once = document.createElement('input')
+        once.type = 'number'
+        once.name = 'afterMinutes'
+        once.min = '1'
+        once.value = '10'
+        onceField.append(once)
 
-        const everyField = document.createElement('label')
-        everyField.dataset.field = 'every'
-        everyField.hidden = true
-        everyField.textContent = '间隔（分钟）'
-        const every = document.createElement('input')
-        every.type = 'number'
-        every.name = 'everyMinutes'
-        every.min = '1'
-        every.value = '30'
-        everyField.append(every)
+        const intervalField = document.createElement('label')
+        intervalField.dataset.field = 'interval'
+        intervalField.hidden = true
+        intervalField.textContent = '每隔多少分钟'
+        const interval = document.createElement('input')
+        interval.type = 'number'
+        interval.name = 'everyMinutes'
+        interval.min = '1'
+        interval.value = '30'
+        intervalField.append(interval)
 
         const timeField = document.createElement('label')
         timeField.dataset.field = 'time'
@@ -379,7 +387,8 @@ const plugin: UiPluginDefinition = {
         const time = document.createElement('input')
         time.type = 'time'
         time.name = 'time'
-        time.step = '1'
+        time.step = '60'
+        time.value = '09:00'
         timeField.append(time)
 
         const daysField = document.createElement('div')
@@ -397,19 +406,35 @@ const plugin: UiPluginDefinition = {
           checkbox.type = 'checkbox'
           checkbox.name = 'weekday'
           checkbox.value = String(value)
+          // 默认工作日，符合大多数「每周提醒」的用法。
+          checkbox.checked = value <= 5
           wrapper.append(checkbox, document.createTextNode(label))
           days.append(wrapper)
         }
         daysField.append(daysLabel, days)
 
+        const notifyLabel = document.createElement('label')
+        notifyLabel.className = 'schedule-inline'
+        const notify = document.createElement('input')
+        notify.type = 'checkbox'
+        notify.name = 'notify'
+        notify.checked = true
+        notifyLabel.append(notify, document.createTextNode('到点提醒手机'))
+
         const cronField = document.createElement('label')
         cronField.dataset.field = 'cron'
-        cronField.hidden = true
         cronField.textContent = 'Cron（分 时 日 月 周）'
         const cron = document.createElement('input')
         cron.name = 'expression'
         cron.placeholder = '*/15 9-17 * * 1-5'
         cronField.append(cron)
+
+        const useCronLabel = document.createElement('label')
+        useCronLabel.className = 'schedule-inline'
+        const useCron = document.createElement('input')
+        useCron.type = 'checkbox'
+        useCron.name = 'useCron'
+        useCronLabel.append(useCron, document.createTextNode('改用 Cron 表达式（覆盖上面的时间）'))
 
         const targetLabel = document.createElement('label')
         targetLabel.textContent = '投递到'
@@ -430,6 +455,20 @@ const plugin: UiPluginDefinition = {
         session.name = 'sessionId'
         sessionField.append(session)
 
+        const cwdField = document.createElement('label')
+        cwdField.textContent = '工作目录（留空用当前工作区）'
+        const cwd = document.createElement('input')
+        cwd.name = 'cwd'
+        cwd.placeholder = '例如 C:\\work\\repo'
+        cwdField.append(cwd)
+
+        // 高级项收进折叠区：常用创建只需要「名称 / 指令 / 什么时候 / 提醒」。
+        const advanced = document.createElement('details')
+        advanced.className = 'schedule-advanced'
+        const advancedSummary = document.createElement('summary')
+        advancedSummary.textContent = '高级'
+        advanced.append(advancedSummary, useCronLabel, cronField, targetLabel, sessionField, cwdField)
+
         const hint = document.createElement('div')
         hint.className = 'schedule-hint'
         hint.textContent = '到点会把指令作为用户消息写入目标会话，并立即执行一轮模型。'
@@ -449,8 +488,8 @@ const plugin: UiPluginDefinition = {
         actions.append(submit, cancel)
 
         element.append(
-          titleLabel, promptLabel, kindLabel, atField, everyField, timeField, daysField, cronField,
-          targetLabel, sessionField, hint, actions,
+          titleLabel, promptLabel, kindLabel, onceField, intervalField, timeField, daysField,
+          notifyLabel, advanced, hint, actions,
         )
 
         const fillSessionsImpl = (): void => {
@@ -474,6 +513,7 @@ const plugin: UiPluginDefinition = {
 
         kind.addEventListener('change', renderForm)
         target.addEventListener('change', renderForm)
+        useCron.addEventListener('change', renderForm)
         cancel.addEventListener('click', () => {
           formShown = false
           element.remove()
@@ -486,21 +526,32 @@ const plugin: UiPluginDefinition = {
             const payload: Record<string, unknown> = {
               title: title.value,
               prompt: prompt.value,
-              kind: rule,
               targetKind: target.value,
+              notify: notify.checked,
             }
             if (target.value === 'session') payload.sessionId = session.value
-            if (rule === 'at') {
-              if (!at.value) throw new Error('请选择执行时间')
-              payload.at = new Date(at.value).toISOString()
-            }
-            if (rule === 'every') payload.everySeconds = Math.max(60, Math.round(Number(every.value) * 60))
-            if (rule === 'daily' || rule === 'weekly') payload.time = time.value || '09:00'
-            if (rule === 'weekly') {
-              payload.weekdays = [...days.querySelectorAll<HTMLInputElement>('input[name="weekday"]:checked')]
+            if (cwd.value.trim()) payload.cwd = cwd.value.trim()
+            if (useCron.checked) {
+              if (!cron.value.trim()) throw new Error('请填写 Cron 表达式')
+              payload.kind = 'cron'
+              payload.expression = cron.value.trim()
+            } else if (rule === 'once') {
+              payload.kind = 'after'
+              payload.afterSeconds = Math.max(1, Math.round(Number(once.value))) * 60
+            } else if (rule === 'interval') {
+              payload.kind = 'every'
+              payload.everySeconds = Math.max(60, Math.round(Number(interval.value) * 60))
+            } else if (rule === 'daily') {
+              payload.kind = 'daily'
+              payload.time = time.value || '09:00'
+            } else {
+              const picked = [...days.querySelectorAll<HTMLInputElement>('input[name="weekday"]:checked')]
                 .map((input) => Number(input.value))
+              if (picked.length === 0) throw new Error('每周至少要选一天')
+              payload.kind = 'weekly'
+              payload.time = time.value || '09:00'
+              payload.weekdays = picked
             }
-            if (rule === 'cron') payload.expression = cron.value
             try {
               // 后台执行沿用当前界面选中的模型，避免退到默认适配器。
               const selection = bridge?.getLlmSelection
