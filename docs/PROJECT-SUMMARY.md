@@ -58,6 +58,12 @@ Sigma_Plus/
   - 服务插件 `export default class { static inject; static provides; static Config }`；
   - 外部 runtime 插件（`runtime: python|browser`）经 `RuntimeRegistry` 注册其工具。
   - `plugin.json` 里可声明 `ui`（通用视图，由 `ui-plugin-panels` 渲染），未写前端的插件也能出现在界面上。
+- **插件来源（四条，按优先级叠加）**：
+  1. `profiles/base.json`、`profiles/ui.json` —— 仓库内基线，随代码走；
+  2. `<home>/plugins` —— 市场安装 / 手工放置的用户插件目录，内核 `discoverDirs` 与 UI 加载器 `extraDirs` **都会扫描**，不需要写进 profile；
+  3. `<home>/profile.json` —— 内核插件的启停与配置覆盖；
+  4. `<home>/ui-state.json` / `ui-plugins.json` —— 界面插件的启停与配置覆盖。
+  ⇒ 判断某个插件「有没有加载」不能只看 profile，必须同时看 `<home>/plugins`。
 - **核心服务**：`tools`、`session`、`credentials`、`events`、`runtimes`、`llm`（路由）、`rpc`、`approval`、`questions`、`guards`、`paths`、`configs`、`prompt`；`skills` 由技能发现插件提供，`workspace` 由 workspace 插件提供，`agent` 由 loop 插件提供，`voice-input` 由语音插件提供。受限插件要显式声明 `service:<name>` 才能取用敏感服务（tools / credentials / session / runtimes）。
 - **会话**：JSONL 追加（`SessionStore`），事件 `message/turn-start/turn-end/tool-*/error`。不变式：**模型可见 ⟺ 已记录**；流式增量只走 `onDelta` 给 UI、不入日志。
 - **配置**：JSON Schema 子集（`default`、`required`、`enum`、`minItems`、`additionalProperties`、`format`/`title`/`hidden` 等 UI 提示），`validateConfig / applyDefaults / deepMerge`。
@@ -130,7 +136,7 @@ Sigma_Plus/
 
 **桌面侧桥接**：工作区的读、写、目录浏览由桌面注入的 `workspace-bridge` 服务完成（插件本身不保存工作区状态）；工作区一变，桌面同时推给渲染进程（转成 UI 事件 `workspace/changed`，文件树/会话列表等自动刷新）和内核事件总线（插件再广播给手机）。
 
-**桌面面板**：`ui-remote-access`（配对码二维码、设备列表、启停网关）已实现，但**没挂进 `profiles/ui.json`**；当前靠 `profile.json` 里 `remote-access.autoStart` 直接起网关，要面板就在设置里手动启用该 UI 插件。
+**桌面面板**：`ui-remote-access`（配对码二维码、设备列表、启停网关）不在仓库 profile 里，是通过市场装到 `<home>/plugins` 后由 UI 加载器的 `extraDirs` 加载的；网关本身由 `profile.json` 的 `remote-access.autoStart` 启动。
 
 **手机 App**（`apps/android`，Jetpack Compose，minSdk 26 / targetSdk 35）
 - 连接：OkHttp WebSocket；事件进单消费者 Channel，分发成功后才推进 `lastSeq`（断线重放不交错）；断线自动重连。
@@ -149,6 +155,7 @@ Sigma_Plus/
 | `ui-state.json` | UI 插件启停、活动布局、布局宽度、`llmSelection {provider, model, reasoning}`、`reasoningByModel`、工作区与附加目录 |
 | `ui-plugins.json` | 各 UI 插件自己的配置（如 `ui-font` 的缩放比例） |
 | `profile.json` | 内核插件的启用覆盖与配置覆盖（三层合并的最后一层） |
+| `plugins/` | 市场安装 / 手工放置的用户插件目录（内核与 UI 都会自动扫描；`remote-access`、语音三件套就在这里） |
 | `credentials.json` | 托管凭据（设置里填的 API Key） |
 | `sessions/*.jsonl` | 会话日志 |
 | `schedule.json` | 定时任务 |
@@ -203,10 +210,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 10. 已知限制 / 下一步候选
 
-- **实现了但没挂进默认 profile**：
-  - `profiles/ui.json` 缺 `ui-remote-access`、`ui-voice-input`、`ui-todo`、`ui-workspace-extra`；
-  - `profiles/base.json` 缺 `voice-input`、`voice-local`、`client-memory-prompt`。
-  要么补进去，要么明确成「按需启用」的策略（现在属于前者的疏漏，看不出有意为之）。
+- **基线 / 本地安装的口径**：`remote-access`、`voice-input`、`voice-local`、`ui-voice-input`、`ui-remote-access` 都是市场安装到 `<home>/plugins` 才在线的，仓库 profile 里没有它们。换机器或清空 `.sigma-plus` 后不会自动出现，要重新装市场包；如果希望语音/远程成为出厂能力，才需要写进 `profiles/*.json`。
+- **实现了但没被任何路径加载**：`client-memory-prompt`（仓库里有，profile 与 `<home>/plugins` 都没有）、`ui-todo`、`ui-workspace-extra`、`ui-plugin-manager`、`ui-layout-inspector`、`ui-statusbar`。
+  - 后两个 UI 面板是被内置实现取代的旧版本：任务清单已内嵌在 `ui-chat`（`chat-todo`），附加目录已内嵌在 `ui-file-tree`。需要决定是删除，还是保留成可选面板并挂进 profile。
 - **获取可用模型**：dsh 的「向端点拉 `/models` 再勾选」未实现。
 - **默认模型写回**：聊天里选的是「本次/记忆」，还没提供「设为 agent-loop 默认」。
 - **生成脚本入库**：`presets.data.ts` 仍由临时脚本生成，建议落成 `scripts/gen-presets.ts` + npm 命令。
