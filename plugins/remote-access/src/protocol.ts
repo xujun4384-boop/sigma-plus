@@ -170,6 +170,7 @@ export const METHOD = {
   scheduleRun: 'schedule.run',
   artifactsList: 'artifacts.list',
   artifactsRead: 'artifacts.read',
+  filesUpload: 'files.upload',
 } as const
 
 export interface ActiveRunInfo {

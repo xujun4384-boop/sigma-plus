@@ -2,11 +2,15 @@ package com.sigma.plus.remote.ui
 
 import android.app.Application
 import android.os.Build
+import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sigma.plus.remote.SigmaRemoteApp
 import com.sigma.plus.remote.data.ArtifactInfo
 import com.sigma.plus.remote.data.BrowseInfo
+import com.sigma.plus.remote.data.PendingAttachment
+import com.sigma.plus.remote.data.RemoteImage
+import com.sigma.plus.remote.data.buildAttachmentPrompt
 import com.sigma.plus.remote.data.ChatState
 import com.sigma.plus.remote.data.FileEntry
 import com.sigma.plus.remote.data.ModelInfo
@@ -20,6 +24,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
+    private companion object {
+        /** 内联发送的图片上限：超过就先上传再按路径引用，避免单帧过大。 */
+        const val MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024
+        /** 只传附件不写文字时的默认提示词。 */
+        const val DEFAULT_ATTACHMENT_PROMPT = "请查看我上传的附件"
+    }
+
     private val container = (application as SigmaRemoteApp).container
     private val repository = container.repository
     private val prefs = container.prefs
@@ -36,6 +47,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
+
+    /** 附件上传进度：非空时输入区显示状态并禁止重复发送。 */
+    private val _attachmentStatus = MutableStateFlow<String?>(null)
+    val attachmentStatus: StateFlow<String?> = _attachmentStatus.asStateFlow()
 
     val connection = repository.connection
     val models = repository.models
@@ -155,8 +170,49 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun send(text: String) {
-        repository.send(text)
+    fun send(text: String, attachments: List<PendingAttachment> = emptyList()) {
+        if (attachments.isEmpty()) {
+            repository.send(text)
+            return
+        }
+        if (repository.chat.value.running || _attachmentStatus.value != null) return
+        val prompt = text.trim()
+        viewModelScope.launch {
+            try {
+                val images = mutableListOf<RemoteImage>()
+                val paths = mutableListOf<String>()
+                for ((index, item) in attachments.withIndex()) {
+                    val prefix = "正在上传 ${index + 1}/${attachments.size}：${item.name}"
+                    _attachmentStatus.value = prefix
+                    val bytes = repository.readAttachment(item)
+                    // 模型认的图片格式走 image parts；其它（含 heic 等）先上传再按路径引用。
+                    if (item.isImage && bytes.size <= MAX_INLINE_IMAGE_BYTES) {
+                        images += RemoteImage(
+                            mediaType = item.mimeType,
+                            data = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                            name = item.name,
+                        )
+                        continue
+                    }
+                    paths += repository.uploadAttachment(item.name, bytes) { sent, total ->
+                        _attachmentStatus.value = if (total > 0) {
+                            "$prefix ${(sent * 100 / total).coerceIn(0, 100)}%"
+                        } else {
+                            prefix
+                        }
+                    }
+                }
+                _attachmentStatus.value = "正在发送…"
+                repository.send(
+                    buildAttachmentPrompt(paths, prompt.ifBlank { DEFAULT_ATTACHMENT_PROMPT }),
+                    images,
+                )
+            } catch (error: Exception) {
+                _error.value = error.message ?: "附件发送失败"
+            } finally {
+                _attachmentStatus.value = null
+            }
+        }
     }
 
     fun cancel() {

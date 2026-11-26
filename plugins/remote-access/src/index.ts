@@ -27,6 +27,7 @@ import { RemoteServer } from './server.ts'
 import { RemoteStateStore } from './store.ts'
 import { NotificationStore } from './notify-store.ts'
 import { resolveSetting } from './settings.ts'
+import { CHUNK_LIMIT, isUploadId, sanitizeFileName, uploadPath, writeUploadChunk } from './uploads.ts'
 import {
   ERROR_CODE,
   HOST_NAME,
@@ -67,6 +68,13 @@ export interface RemoteAccessConfig {
 const DEFAULT_RELAY_URL_ENV = 'SIGMA_RELAY_URL'
 const DEFAULT_HOST_KEY_ENV = 'SIGMA_RELAY_HOST_KEY'
 const HOST_VERSION = '0.1.0'
+
+/** 手机端一轮最多附几张图；base64 长度上限约对应 8MB 原图。 */
+const MAX_IMAGES = 8
+const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const MAX_IMAGE_BASE64 = 11 * 1024 * 1024
+/** 分块 base64 上限略高于原始字节上限（base64 膨胀 4/3）。 */
+const MAX_UPLOAD_CHUNK_BASE64 = Math.ceil(CHUNK_LIMIT * 4 / 3) + 1024
 
 export const Config: JsonSchema = {
   type: 'object',
@@ -576,6 +584,8 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
         return rpc.invoke('tool-deliver', 'list', params ?? {}, ctx)
       case METHOD.artifactsRead:
         return rpc.invoke('tool-deliver', 'read', params ?? {}, ctx)
+      case METHOD.filesUpload:
+        return uploadAttachment(paths, params)
       default:
         throw new RemoteError(ERROR_CODE.unknownMethod, `未知方法: ${method}`)
     }
@@ -614,6 +624,7 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
   register(METHOD.approvalsAnswer, '回答一次审批')
   register(METHOD.questionsList, '列出等待中的提问')
   register(METHOD.questionsAnswer, '回答一次提问')
+  register(METHOD.filesUpload, '接收手机端上传的附件（分块 base64）')
 
   ctx.effect(() => () => {
     void stopServer()
@@ -682,6 +693,7 @@ async function runAgent(
   const provider = readString(data.provider)
   const model = readString(data.model)
   const reasoning = readString(data.reasoning)
+  const images = readImages(data.images)
 
   try {
     const result = await bridge.runRemote({
@@ -691,6 +703,7 @@ async function runAgent(
       ...(provider ? { provider } : {}),
       ...(model ? { model } : {}),
       ...(reasoning ? { reasoning } : {}),
+      ...(images.length > 0 ? { images } : {}),
     })
     return {
       runId: result.runId,
@@ -722,8 +735,66 @@ function subscribeAgentEvents(bridge: AgentBridge, events: EventBus, params: unk
   return { active: bridge.activeRuns() }
 }
 
-function cancelRun(bridge: AgentBridge, params: unknown): unknown {
+/** 图片入参：与桌面端同一套 image parts，只接受白名单 MIME 与有上限的 base64。 */
+function readImages(value: unknown): Array<{ mediaType: string; data: string; name?: string }> {
+  if (!Array.isArray(value) || value.length === 0) return []
+  if (value.length > MAX_IMAGES) {
+    throw new RemoteError(ERROR_CODE.badRequest, `一次最多发送 ${MAX_IMAGES} 张图片`)
+  }
+  const images: Array<{ mediaType: string; data: string; name?: string }> = []
+  for (const raw of value) {
+    if (!isRecord(raw)) continue
+    const mediaType = readString(raw.mediaType)
+    const data = readString(raw.data)
+    if (!mediaType || !data) continue
+    if (!IMAGE_MEDIA_TYPES.has(mediaType)) {
+      throw new RemoteError(ERROR_CODE.badRequest, `不支持的图片类型: ${mediaType}`)
+    }
+    if (data.length > MAX_IMAGE_BASE64) {
+      throw new RemoteError(ERROR_CODE.badRequest, '图片过大，请压缩后再发送')
+    }
+    const name = readString(raw.name)
+    images.push({ mediaType, data, ...(name ? { name } : {}) })
+  }
+  return images
+}
+
+/** 手机端分块上传：路径由 uploadId + 文件名推导，因此不需要服务端保存上传状态。 */
+async function uploadAttachment(paths: KernelPaths, params: unknown): Promise<unknown> {
   const data = isRecord(params) ? params : {}
+  const uploadId = data.uploadId
+  if (!isUploadId(uploadId)) {
+    throw new RemoteError(ERROR_CODE.badRequest, '缺少有效的 uploadId')
+  }
+  const name = sanitizeFileName(data.name)
+  const offset = typeof data.offset === 'number' && Number.isFinite(data.offset)
+    ? Math.max(0, Math.trunc(data.offset))
+    : 0
+  const encoded = readString(data.data) ?? ''
+  if (!encoded) throw new RemoteError(ERROR_CODE.badRequest, '缺少分块数据')
+  if (encoded.length > MAX_UPLOAD_CHUNK_BASE64) {
+    throw new RemoteError(ERROR_CODE.badRequest, '单个分块过大')
+  }
+  const bytes = Buffer.from(encoded, 'base64')
+  if (bytes.length > CHUNK_LIMIT) {
+    throw new RemoteError(ERROR_CODE.badRequest, '单个分块超过上限')
+  }
+  const file = uploadPath(paths.homeDir, uploadId, name)
+  try {
+    const { size } = await writeUploadChunk(file, offset, bytes)
+    return {
+      path: file,
+      name,
+      offset: offset + bytes.length,
+      size,
+      done: data.done === true,
+    }
+  } catch (error) {
+    throw new RemoteError(ERROR_CODE.badRequest, errorMessage(error))
+  }
+}
+
+function cancelRun(bridge: AgentBridge, params: unknown): unknown {  const data = isRecord(params) ? params : {}
   const runId = readString(data.runId)
   if (!runId) throw new RemoteError(ERROR_CODE.badRequest, '缺少 runId')
   return { cancelled: bridge.cancel(runId) }

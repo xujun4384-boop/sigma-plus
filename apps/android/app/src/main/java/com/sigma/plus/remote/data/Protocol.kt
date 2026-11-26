@@ -37,6 +37,7 @@ object Methods {
     const val NOTIFICATIONS_ACK = "notifications.ack"
     const val ARTIFACTS_LIST = "artifacts.list"
     const val ARTIFACTS_READ = "artifacts.read"
+    const val FILES_UPLOAD = "files.upload"
 }
 
 data class PairingLink(

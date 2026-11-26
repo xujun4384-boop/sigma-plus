@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('sigma', {
   showItemInFolder: (path: string) => ipcRenderer.invoke('sigma:shell:show-item', { path }),
   /** 用系统默认程序打开文件。 */
   openPath: (path: string) => ipcRenderer.invoke('sigma:shell:open-path', { path }),
+  /** 选择一个或多个要附到聊天里的本地文件。 */
+  selectFiles: () => ipcRenderer.invoke('sigma:dialog:select-files'),
   writeClipboard: (text: string) => ipcRenderer.invoke('sigma:clipboard:write', { text }),
   /** 拖入窗口的系统文件 → 磁盘绝对路径（Electron 32+ 起 File.path 已移除）。 */
   getPathForFile: (file: File) => webUtils.getPathForFile(file),

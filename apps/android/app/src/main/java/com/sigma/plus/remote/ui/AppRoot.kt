@@ -91,6 +91,7 @@ fun AppRoot(initialLink: String? = null) {
     val scheduleLoading by vm.scheduleLoading.collectAsStateWithLifecycle()
     val artifacts by vm.artifacts.collectAsStateWithLifecycle()
     val artifactDownloads by vm.artifactDownloads.collectAsStateWithLifecycle()
+    val attachmentStatus by vm.attachmentStatus.collectAsStateWithLifecycle()
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
     val hosts by vm.hosts.collectAsStateWithLifecycle()
     val activeHostId by vm.activeHostId.collectAsStateWithLifecycle()
@@ -298,6 +299,7 @@ fun AppRoot(initialLink: String? = null) {
                     questions = questions,
                     artifacts = artifacts,
                     downloads = artifactDownloads,
+                    attachmentStatus = attachmentStatus,
                     onBack = backToHome,
                     onSend = vm::send,
                     onCancel = vm::cancel,

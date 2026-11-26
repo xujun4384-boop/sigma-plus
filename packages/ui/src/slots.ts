@@ -339,6 +339,8 @@ export interface UiHostBridge {
   showItemInFolder?(path: string): Promise<void>
   /** 用系统默认程序打开文件（不是应用内预览）。 */
   openPath?(path: string): Promise<{ path: string }>
+  /** 用系统文件选择器选一个或多个文件；取消返回空数组。 */
+  selectFiles?(): Promise<string[]>
   /** 写入系统剪贴板（复制路径）。 */
   writeClipboard?(text: string): Promise<void>
   /** 系统拖入的 File → 磁盘绝对路径（Electron 的 webUtils）。 */

@@ -5,6 +5,8 @@ import android.util.Base64
 import android.util.Log
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,8 +27,11 @@ class RemoteRepository(
 ) {
     private companion object {
         const val TAG = "SigmaRemote"
+        /** 上传分块：3MB 原始字节，base64 后约 4MB，远低于中转单帧限制。 */
+        const val UPLOAD_CHUNK = 3 * 1024 * 1024
     }
 
+    private val appContext = context.applicationContext
     private val downloader = ArtifactDownloader(context)
 
     private val _models = MutableStateFlow<List<ModelInfo>>(emptyList())
@@ -613,7 +618,7 @@ class RemoteRepository(
         }
     }
 
-    fun send(prompt: String) {
+    fun send(prompt: String, images: List<RemoteImage> = emptyList()) {
         val text = prompt.trim()
         if (text.isEmpty()) return
         val current = _chat.value
@@ -635,6 +640,17 @@ class RemoteRepository(
             _selectedModel.value?.let {
                 put("provider", it.provider)
                 put("model", it.id)
+            }
+            if (images.isNotEmpty()) {
+                put("images", buildJsonArray {
+                    images.forEach { image ->
+                        add(buildJsonObject {
+                            put("mediaType", image.mediaType)
+                            put("data", image.data)
+                            image.name?.let { put("name", it) }
+                        })
+                    }
+                })
             }
         }
         scope.launch {
@@ -668,6 +684,43 @@ class RemoteRepository(
             }
         }
     }
+
+    /**
+     * 把附件字节分块上传到电脑端，返回落盘后的绝对路径。
+     * 路径由 uploadId + 文件名推导，中途断线重连也能按 offset 续传。
+     */
+    suspend fun uploadAttachment(
+        name: String,
+        bytes: ByteArray,
+        onProgress: (sent: Long, total: Long) -> Unit = { _, _ -> },
+    ): String = withContext(Dispatchers.IO) {
+        val uploadId = UUID.randomUUID().toString().replace("-", "")
+        var offset = 0
+        var path = ""
+        while (true) {
+            val end = minOf(offset + UPLOAD_CHUNK, bytes.size)
+            val chunk = bytes.copyOfRange(offset, end)
+            val result = client.rpc(
+                Methods.FILES_UPLOAD,
+                buildJsonObject {
+                    put("uploadId", uploadId)
+                    put("name", name)
+                    put("offset", offset)
+                    put("data", Base64.encodeToString(chunk, Base64.NO_WRAP))
+                    put("done", end >= bytes.size)
+                },
+            ) as? JsonObject ?: error("上传失败：${name}")
+            path = result.str("path") ?: error("上传失败：${name}")
+            offset = end
+            onProgress(offset.toLong(), bytes.size.toLong())
+            if (offset >= bytes.size) break
+        }
+        path
+    }
+
+    /** 读取系统选择器 Uri 的字节；统一走 IO 线程，避免大文件卡 UI。 */
+    suspend fun readAttachment(attachment: PendingAttachment): ByteArray =
+        withContext(Dispatchers.IO) { readAttachmentBytes(appContext, attachment) }
 
     fun cancel() {
         val runId = _chat.value.runId ?: return

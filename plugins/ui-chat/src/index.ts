@@ -2705,6 +2705,20 @@ const plugin: UiPluginDefinition = {
             input.placeholder = text ?? '描述你的任务…'
           },
           focus: () => input.focus(),
+          /** 输入区附件：复用拖拽/粘贴的图片与路径引用处理，按钮插件不拼 prompt。 */
+          addFiles: (files: Array<File | string>) => {
+            for (const item of files) {
+              if (typeof item === 'string') {
+                void addAttachmentFromPath(item)
+              } else if (IMAGE_MEDIA_TYPES.has(item.type)) {
+                void addImageFile(item)
+              } else {
+                const path = bridge?.getPathForFile?.(item)
+                if (path) void addAttachmentFromPath(path, item.name)
+                else status.textContent = '当前宿主无法读取这个文件，请从本地文件选择器添加'
+              }
+            }
+          },
         })
       }
       // 后挂载的插件可以先发 probe，再拿到同一个输入区句柄。

@@ -14,7 +14,7 @@
   },
   "scripts": {
     "demo": "node --import tsx packages/cli/src/index.ts",
-    "test": "node --import tsx --test packages/core/tests/*.test.ts packages/agent-loop/tests/*.test.ts packages/ui/tests/*.test.ts packages/ui-bundler/tests/*.test.ts packages/ui-dev-server/tests/*.test.ts apps/desktop/tests/*.test.ts plugins/mcp-client/tests/*.test.ts plugins/mcp-catalog/tests/*.test.ts plugins/python-bridge/tests/*.test.ts plugins/llm-openai/tests/*.test.ts plugins/llm-anthropic/tests/*.test.ts plugins/context-budget/tests/*.test.ts plugins/tool-fs/tests/*.test.ts plugins/skill-filesystem/tests/*.test.ts plugins/tool-skill/tests/*.test.ts plugins/tool-shell/tests/*.test.ts plugins/shell-guard/tests/*.test.ts plugins/sandbox-windows-acl/tests/*.test.ts plugins/schedule/tests/*.test.ts plugins/terminal/tests/*.test.ts plugins/tool-todo/tests/*.test.ts plugins/tool-ask-user/tests/*.test.ts plugins/plugin-market/tests/*.test.ts plugins/context-compaction/tests/*.test.ts plugins/tool-subagent/tests/*.test.ts plugins/voice-input/tests/*.test.ts plugins/project-memory/tests/*.test.ts plugins/tool-deliver/tests/*.test.ts plugins/notify-desktop/tests/*.test.ts plugins/remote-access/tests/*.test.ts",
+    "test": "node --import tsx --test packages/core/tests/*.test.ts packages/agent-loop/tests/*.test.ts packages/ui/tests/*.test.ts packages/ui-bundler/tests/*.test.ts packages/ui-dev-server/tests/*.test.ts apps/desktop/tests/*.test.ts plugins/mcp-client/tests/*.test.ts plugins/mcp-catalog/tests/*.test.ts plugins/python-bridge/tests/*.test.ts plugins/llm-openai/tests/*.test.ts plugins/llm-anthropic/tests/*.test.ts plugins/context-budget/tests/*.test.ts plugins/tool-fs/tests/*.test.ts plugins/skill-filesystem/tests/*.test.ts plugins/tool-skill/tests/*.test.ts plugins/tool-shell/tests/*.test.ts plugins/shell-guard/tests/*.test.ts plugins/sandbox-windows-acl/tests/*.test.ts plugins/schedule/tests/*.test.ts plugins/terminal/tests/*.test.ts plugins/tool-todo/tests/*.test.ts plugins/tool-ask-user/tests/*.test.ts plugins/plugin-market/tests/*.test.ts plugins/context-compaction/tests/*.test.ts plugins/tool-subagent/tests/*.test.ts plugins/voice-input/tests/*.test.ts plugins/project-memory/tests/*.test.ts plugins/tool-deliver/tests/*.test.ts plugins/notify-desktop/tests/*.test.ts plugins/ui-attachment/tests/*.test.ts plugins/remote-access/tests/*.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "plugins": "node --import tsx packages/cli/src/index.ts --list-tools",
     "pack:plugin": "node --import tsx scripts/pack-plugin.ts",
@@ -26,6 +26,7 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/ws": "^8.18.2",
+    "happy-dom": "^21.0.4",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0"
   },

@@ -1,0 +1,9 @@
+{
+  "id": "ui-attachment",
+  "name": "附件上传",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "在聊天输入区提供加号菜单，可选择本地文件或添加图片，复用会话的附件发送能力",
+  "entry": "./src/index.ts"
+}

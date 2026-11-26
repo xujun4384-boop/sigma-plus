@@ -851,6 +851,14 @@ function registerIpc(): void {
     return { path: full }
   })
 
+  ipcMain.handle('sigma:dialog:select-files', async () => {
+    const options: OpenDialogOptions = { title: '添加附件', properties: ['openFile', 'multiSelections'] }
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? [] : result.filePaths.map((path) => resolve(path))
+  })
+
   ipcMain.handle('sigma:clipboard:write', (_event, payload: unknown) => {
     const text = (payload as { text?: unknown } | undefined)?.text
     if (typeof text !== 'string') throw new Error('缺少文本')

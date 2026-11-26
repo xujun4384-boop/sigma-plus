@@ -1,5 +1,8 @@
 package com.sigma.plus.remote.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -37,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Audiotrack
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -51,6 +55,7 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -73,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -92,6 +98,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -105,6 +112,8 @@ import com.sigma.plus.remote.data.ApprovalUi
 import com.sigma.plus.remote.data.ArtifactDownload
 import com.sigma.plus.remote.data.ArtifactInfo
 import com.sigma.plus.remote.data.ChatState
+import com.sigma.plus.remote.data.PendingAttachment
+import com.sigma.plus.remote.data.describeAttachment
 import com.sigma.plus.remote.data.ChatStep
 import com.sigma.plus.remote.data.ChatTool
 import com.sigma.plus.remote.data.ChatTurn
@@ -119,6 +128,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+/** 手机上一条消息最多带几个附件：与桌面端保持一致的量级。 */
+private const val MAX_PHONE_ATTACHMENTS = 8
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -130,8 +142,9 @@ fun ChatScreen(
     questions: List<QuestionUi>,
     artifacts: List<ArtifactInfo>,
     downloads: Map<String, ArtifactDownload>,
+    attachmentStatus: String?,
     onBack: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, List<PendingAttachment>) -> Unit,
     onCancel: () -> Unit,
     onSelectModel: (ModelInfo) -> Unit,
     onApproval: (String, Boolean) -> Unit,
@@ -141,7 +154,28 @@ fun ChatScreen(
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     var modelSheet by remember { mutableStateOf(false) }
+    var attachSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val context = LocalContext.current
+    val attachments = remember { mutableStateListOf<PendingAttachment>() }
+
+    // 照片选择器在 Android 13+ 用系统 Photo Picker，更低版本自动回退到文档选择，不需要存储权限。
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(MAX_PHONE_ATTACHMENTS),
+    ) { uris ->
+        for (uri in uris) {
+            val item = describeAttachment(context, uri) ?: continue
+            if (attachments.none { it.uri == item.uri }) attachments += item
+        }
+    }
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        for (uri in uris) {
+            val item = describeAttachment(context, uri) ?: continue
+            if (attachments.none { it.uri == item.uri }) attachments += item
+        }
+    }
 
     val liveReasoning = if (chat.running) chat.streamingReasoning else ""
     val liveText = if (chat.running) chat.streamingText else ""
@@ -169,6 +203,8 @@ fun ChatScreen(
         if (contentItems > 0 && followTail) listState.requestScrollToItem(tailIndex)
     }
 
+    val focusManager = LocalFocusManager.current
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -180,13 +216,22 @@ fun ChatScreen(
                 onInputChange = { input = it },
                 selectedModel = selectedModel,
                 running = chat.running,
+                attachments = attachments,
+                attachmentStatus = attachmentStatus,
+                attachmentsFull = attachments.size >= MAX_PHONE_ATTACHMENTS,
+                onAddClick = {
+                    focusManager.clearFocus()
+                    attachSheet = true
+                },
+                onRemoveAttachment = { item -> attachments.removeAll { it.id == item.id } },
                 onModelClick = { modelSheet = true },
                 onSend = {
                     val text = input.trim()
-                    if (text.isNotEmpty()) {
-                        input = ""
-                        onSend(text)
-                    }
+                    if (text.isEmpty() && attachments.isEmpty()) return@ChatInputBar
+                    val outgoing = attachments.toList()
+                    input = ""
+                    attachments.clear()
+                    onSend(text, outgoing)
                 },
                 onCancel = onCancel,
             )
@@ -194,7 +239,6 @@ fun ChatScreen(
     ) { padding ->
         // 点正文（Markwon 的原生 TextView 会吃掉普通点击）也要能收起键盘：
         // 在 Initial 阶段旁听事件，不消费，只区分「点击」和「滚动」。
-        val focusManager = LocalFocusManager.current
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -269,6 +313,43 @@ fun ChatScreen(
                     // 1dp 尾部锚点：只用于把列表滚到真正的最底部。
                     item(key = "tail") { Spacer(Modifier.height(1.dp)) }
                 }
+            }
+        }
+    }
+
+    if (attachSheet) {
+        ModalBottomSheet(onDismissRequest = { attachSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "添加附件",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                )
+                AttachOption(
+                    icon = Icons.Outlined.Image,
+                    title = "照片",
+                    hint = "选择图片，随消息一起发给模型",
+                ) {
+                    attachSheet = false
+                    imagePicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                }
+                AttachOption(
+                    icon = Icons.Outlined.AttachFile,
+                    title = "文件",
+                    hint = "文档、表格、PDF、压缩包等，上传后由模型读取",
+                ) {
+                    attachSheet = false
+                    filePicker.launch(arrayOf("*/*"))
+                }
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -508,12 +589,18 @@ private fun ChatTopBar(chat: ChatState, connection: ConnState, onBack: () -> Uni
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatInputBar(
     input: String,
     onInputChange: (String) -> Unit,
     selectedModel: ModelInfo?,
     running: Boolean,
+    attachments: List<PendingAttachment>,
+    attachmentStatus: String?,
+    attachmentsFull: Boolean,
+    onAddClick: () -> Unit,
+    onRemoveAttachment: (PendingAttachment) -> Unit,
     onModelClick: () -> Unit,
     onSend: () -> Unit,
     onCancel: () -> Unit,
@@ -533,6 +620,42 @@ private fun ChatInputBar(
             shadowElevation = 8.dp,
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                // 待发送附件：与桌面端一致地贴在输入框上方，发送后一起清空。
+                if (attachments.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        attachments.forEach { item ->
+                            AttachmentChip(item = item, onRemove = { onRemoveAttachment(item) })
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
+                if (attachmentStatus != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.5.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = attachmentStatus,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 BasicTextField(
                     value = input,
                     onValueChange = onInputChange,
@@ -566,6 +689,32 @@ private fun ChatInputBar(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // 附件入口：图标与桌面输入区的加号一致，点击从底部选择照片或文件。
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline,
+                                RoundedCornerShape(8.dp),
+                            )
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable(enabled = !running && !attachmentsFull, onClick = onAddClick),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = "添加附件",
+                            tint = if (running || attachmentsFull) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -610,7 +759,7 @@ private fun ChatInputBar(
                     } else {
                         FilledIconButton(
                             onClick = onSend,
-                            enabled = input.isNotBlank(),
+                            enabled = (input.isNotBlank() || attachments.isNotEmpty()) && attachmentStatus == null,
                             modifier = Modifier.size(34.dp),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -628,6 +777,91 @@ private fun ChatInputBar(
                     }
                 }
             }
+        }
+    }
+}
+
+/** 输入区里的附件条目：名称 + 大小 + 移除，图片与文件用不同图标区分。 */
+@Composable
+private fun AttachmentChip(item: PendingAttachment, onRemove: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+            .padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (item.isImage) Icons.Outlined.Image else Icons.Outlined.AttachFile,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(Modifier.width(5.dp))
+        Column(modifier = Modifier.widthIn(max = 150.dp)) {
+            Text(
+                text = item.name,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (item.sizeLabel.isNotEmpty()) {
+                Text(
+                    text = item.sizeLabel,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.width(4.dp))
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Outlined.Close,
+                contentDescription = "移除附件",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+    }
+}
+
+/** 附件选择弹层里的一行：图标 + 标题 + 说明。 */
+@Composable
+private fun AttachOption(
+    icon: ImageVector,
+    title: String,
+    hint: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

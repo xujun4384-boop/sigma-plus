@@ -10,6 +10,7 @@
     { "id": "ui-plugin-panels", "path": "plugins/ui-plugin-panels" },
     { "id": "ui-window-controls", "path": "plugins/ui-window-controls" },
     { "id": "ui-chat", "path": "plugins/ui-chat" },
+    { "id": "ui-attachment", "path": "plugins/ui-attachment" },
     { "id": "ui-subagent", "path": "plugins/ui-subagent" },
     { "id": "ui-turn-stats", "path": "plugins/ui-turn-stats" },
     { "id": "ui-turn-changes", "path": "plugins/ui-turn-changes" },

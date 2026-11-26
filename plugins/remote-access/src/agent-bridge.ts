@@ -4,6 +4,7 @@ import type {
   AgentDelta,
   AgentRunOptions,
   AgentRunResult,
+  LlmImagePart,
   Logger,
   SessionEvent,
 } from '@sigma-plus/core'
@@ -51,6 +52,8 @@ export interface RemoteRunInput {
   provider?: string
   model?: string
   reasoning?: string
+  /** 手机端随消息发送的图片；与桌面端走同一套 image parts。 */
+  images?: readonly LlmImagePart[]
 }
 
 /** 同一会话已有运行在进行；上层据此返回 SESSION_BUSY，而不是当成模型失败。 */
@@ -143,6 +146,7 @@ export class AgentBridge {
       ...(input.provider ? { provider: input.provider } : {}),
       ...(input.model ? { model: input.model } : {}),
       ...(input.reasoning ? { reasoning: input.reasoning } : {}),
+      ...(input.images?.length ? { images: [...input.images] } : {}),
     }
 
     try {
