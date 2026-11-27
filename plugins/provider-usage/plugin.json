@@ -1,0 +1,11 @@
+{
+  "id": "provider-usage",
+  "name": "厂商用量",
+  "version": "0.1.0",
+  "kind": "asset",
+  "runtime": "node",
+  "description": "按配置查询各模型服务商的余额与配额用量，结果供右侧栏展示；不内置任何厂商清单",
+  "entry": "./src/index.ts",
+  "inject": ["rpc", "credentials"],
+  "permissions": ["rpc:provider-usage:*", "service:credentials"]
+}

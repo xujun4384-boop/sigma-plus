@@ -87,8 +87,11 @@ data class ModelInfo(
     val provider: String,
     val id: String,
     val name: String? = null,
+    /** 厂商显示名：电脑端随模型信息一起下发，缺省时用 provider id。 */
+    val providerName: String? = null,
 ) {
     val label: String get() = name ?: id
+    val providerLabel: String get() = providerName?.takeIf { it.isNotBlank() } ?: provider
 }
 
 /** 工作区目录项：path 原样回传给 fs.list（主目录是相对路径，附加目录是绝对路径）。 */

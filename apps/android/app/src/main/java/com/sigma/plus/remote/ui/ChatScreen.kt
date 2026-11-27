@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -58,7 +59,6 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.UnfoldMore
-import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Stop
@@ -394,6 +394,8 @@ fun ChatScreen(
     }
 
     if (modelSheet) {
+        // 两级选择：先选厂商，再选该厂商下的模型（与电脑端输入区一致）。
+        var pickingProvider by remember { mutableStateOf<String?>(null) }
         ModalBottomSheet(onDismissRequest = { modelSheet = false }) {
             Column(
                 modifier = Modifier
@@ -401,37 +403,102 @@ fun ChatScreen(
                     .padding(horizontal = 24.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("选择模型", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                if (models.isEmpty()) {
-                    Text("正在读取模型…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-                        items(models, key = { "${it.provider}/${it.id}" }) { model ->
-                            val selected = model.provider == selectedModel?.provider && model.id == selectedModel?.id
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onSelectModel(model)
-                                        modelSheet = false
+                val providers = remember(models) { models.map { it.provider }.distinct() }
+                val provider = pickingProvider
+                when {
+                    models.isEmpty() -> {
+                        Text("选择模型", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text("正在读取模型…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    provider == null -> {
+                        Text("选择厂商", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                            items(providers, key = { it }) { id ->
+                                val label = models.firstOrNull { it.provider == id }?.providerLabel ?: id
+                                val count = models.count { it.provider == id }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { pickingProvider = id }
+                                        .padding(vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                                        Text(
+                                            "$count 个模型",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
-                                    .padding(vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(model.label, style = MaterialTheme.typography.bodyLarge)
-                                    Text(
-                                        model.provider,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    if (selectedModel?.provider == id) {
+                                        Icon(
+                                            Icons.Outlined.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
                                 }
-                                if (selected) {
-                                    Icon(
-                                        Icons.Outlined.CheckCircle,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
+                            }
+                        }
+                    }
+                    else -> {
+                        // 返回行同时充当标题：一眼能看出当前在哪个厂商的模型列表里。
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { pickingProvider = null }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "返回厂商",
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = models.firstOrNull { it.provider == provider }?.providerLabel ?: provider,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                            items(
+                                models.filter { it.provider == provider },
+                                key = { "${it.provider}/${it.id}" },
+                            ) { model ->
+                                val selected =
+                                    model.provider == selectedModel?.provider && model.id == selectedModel?.id
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onSelectModel(model)
+                                            modelSheet = false
+                                        }
+                                        .padding(vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(model.label, style = MaterialTheme.typography.bodyLarge)
+                                        if (model.name != null && model.name != model.id) {
+                                            Text(
+                                                model.id,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            Icons.Outlined.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -599,7 +666,7 @@ private fun ChatTopBar(chat: ChatState, connection: ConnState, onBack: () -> Uni
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Rounded.ArrowBack, contentDescription = "返回")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(

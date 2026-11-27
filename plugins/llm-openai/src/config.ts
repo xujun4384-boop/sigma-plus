@@ -271,6 +271,7 @@ export function resolveRoutes(
 export function modelInfoOf(route: ResolvedRoute, model: OpenAiModelConfig): LlmModelInfo {
   return {
     provider: route.providerId,
+    ...(route.name ? { providerName: route.name } : {}),
     id: model.id,
     ...(model.name ? { name: model.name } : {}),
     contextWindow: model.contextWindow ?? route.defaultContextWindow,

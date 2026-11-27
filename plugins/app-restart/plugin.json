@@ -1,0 +1,11 @@
+{
+  "id": "app-restart",
+  "name": "应用重启",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "app_restart 工具与 restart RPC：热重启应用，让新插件、配置和界面改动生效；人和模型（含手机端）都能触发",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "rpc", "agent"],
+  "permissions": ["rpc:app-restart:*", "service:tools"]
+}

@@ -1,0 +1,10 @@
+{
+  "id": "ui-restart",
+  "name": "应用重启",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "设置页「应用」：二次确认后热重启应用",
+  "entry": "./src/index.ts",
+  "permissions": ["rpc:app-restart:restart"]
+}

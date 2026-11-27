@@ -45,6 +45,10 @@ const STYLE = `
 .chat-log {
   flex: 1;
   min-height: 0;
+  /* 聊天区只允许纵向滚动：一旦某个节点比正文列宽，横向滚动条会和纵向滚动条挤在
+     右下角同一个拐角，拖动时经常抓到错的那一条，看起来就像滚动条被锁死。
+     需要横向滚动的内容（如宽表格）自己在节点内部滚。 */
+  overflow-x: hidden;
   overflow-y: auto;
   /* 左侧多留一栏给轮次导航，正文列不会被它压住。 */
   padding: 24px 24px 8px 56px;
@@ -53,6 +57,7 @@ const STYLE = `
 .chat-column {
   max-width: 760px;
   width: 100%;
+  min-width: 0;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -453,6 +458,9 @@ const STYLE = `
 .md-code-copy:hover { color: var(--text); }
 .md-code pre { margin: 0; }
 .md-code pre code { border-radius: 0; background: transparent; padding: 14px 16px; }
+/* 宽表格在自己的容器里横向滚动，不把聊天区撑宽（否则会多出一条横向滚动条）。 */
+.md-table { max-width: 100%; margin: 14px 0; overflow-x: auto; }
+.md-table > table { margin: 0; }
 .md table { border-collapse: collapse; width: max-content; max-width: 100%; margin: 14px 0; }
 .md th, .md td {
   padding: 8px 14px;
@@ -526,6 +534,8 @@ const STYLE = `
 }
 .chat-select:hover { background: var(--surface-muted); color: var(--text); }
 .chat-select:disabled { opacity: 0.5; cursor: default; }
+/* 厂商名通常比模型名短，单独限一下宽度，别把输入区挤满。 */
+.chat-select-provider { max-width: 120px; }
 .chat-chip {
   height: 28px;
   padding: 0 10px;
@@ -984,6 +994,17 @@ function localPathOf(href: string): string | undefined {
   return value
 }
 
+/** 宽表格套一层自己的横向滚动容器：既不改表格布局，也不让聊天区出现横向滚动条。 */
+function wrapTables(container: HTMLElement): void {
+  for (const table of [...container.querySelectorAll('table')]) {
+    if (table.parentElement?.classList.contains('md-table')) continue
+    const wrap = document.createElement('div')
+    wrap.className = 'md-table'
+    table.replaceWith(wrap)
+    wrap.append(table)
+  }
+}
+
 function renderMarkdown(container: HTMLElement, source: string): void {
   let html: string
   try {
@@ -997,6 +1018,7 @@ function renderMarkdown(container: HTMLElement, source: string): void {
     FORBID_ATTR: ['style'],
     ALLOWED_URI_REGEXP: ALLOWED_LINK_PROTOCOLS,
   })
+  wrapTables(container)
   enhanceCode(container)
 }
 
@@ -1078,6 +1100,10 @@ const plugin: UiPluginDefinition = {
       input.placeholder = '描述你的任务…'
       input.rows = 1
       const bar = element('div', 'chat-bar')
+      // 两级选择：先选厂商，再选该厂商下的模型；厂商只有一家时这一级自动隐藏。
+      const providerSelect = element('select', 'chat-select chat-select-provider')
+      providerSelect.dataset.chatControl = 'provider'
+      providerSelect.title = '厂商'
       const modelSelect = element('select', 'chat-select')
       modelSelect.dataset.chatControl = 'model'
       modelSelect.title = '模型'
@@ -1100,7 +1126,7 @@ const plugin: UiPluginDefinition = {
       actions.append(stop, send)
       // 输入区扩展位：语音输入等插件把自己的按钮挂在这里。
       const composerExtras = element('div', 'chat-composer-extras')
-      bar.append(modelSelect, reasoningSelect, newSession, composerExtras, actions)
+      bar.append(providerSelect, modelSelect, reasoningSelect, newSession, composerExtras, actions)
       card.append(attachRail, input, bar)
       const status = element('div', 'chat-status')
       form.append(running, todoLine, shellLine, card, status)
@@ -1354,15 +1380,28 @@ const plugin: UiPluginDefinition = {
       root.addEventListener('drop', onDrop)
 
       // ── 滚动 ──
+      /** 贴底容差只留给亚像素与取整误差；留大容差会让"往上滚一点"仍算跟随。 */
+      const BOTTOM_EPSILON = 8
+      const distanceToBottom = (): number => log.scrollHeight - log.scrollTop - log.clientHeight
+      const atBottom = (): boolean => distanceToBottom() <= BOTTOM_EPSILON
       const updateJump = (): void => {
         jump.hidden = following
       }
       const scrollToBottom = (force = false): void => {
         if (!force && !following) return
         log.scrollTop = log.scrollHeight
+        // 内容可能在本帧之后才长高（图片解码、折叠体展开、插件往 footer 里塞标签），
+        // 下一帧还没贴底就再贴一次，避免「点了到底却停在半路」。
+        if (!atBottom()) {
+          requestAnimationFrame(() => {
+            if (following) log.scrollTop = log.scrollHeight
+          })
+        }
       }
       const onScroll = (): void => {
-        following = log.scrollHeight - log.scrollTop - log.clientHeight < 80
+        // 离开底部就停止自动跟随。原来的 80px 容差会让用户往上滚一点后仍算「跟随」，
+        // 下一段流式内容又把人拉回底部，表现就是滚动条被锁住、往上滚马上弹回去。
+        following = atBottom()
         updateJump()
         updateActiveTurn()
       }
@@ -2115,16 +2154,78 @@ const plugin: UiPluginDefinition = {
         }
       }
 
-      // ── 模型选择 ──
+      // ── 模型选择：先选厂商，再选该厂商下的模型 ──
       let models: UiModelInfo[] = []
       /** 各模型上次选择的思考档位：provider/model → effort，切换模型时原样恢复。 */
       let reasoningMemory: Record<string, string> = {}
+      /** 各厂商上次选中的模型；切到别的厂商再切回来时回到原来的模型。 */
+      const lastModelOfProvider = new Map<string, string>()
       const valueOf = (provider: string, id: string): string => JSON.stringify([provider, id])
       const optionValue = (model: UiModelInfo): string => valueOf(model.provider, model.id)
       const reasoningKey = (provider: string, id: string): string => `${provider}/${id}`
       const selectedModel = (): UiModelInfo | undefined => (
         models.find((model) => optionValue(model) === modelSelect.value)
       )
+
+      /** 厂商顺序按模型清单里第一次出现的顺序，和配置里的路由顺序一致。 */
+      const providers = (): string[] => {
+        const list: string[] = []
+        for (const model of models) {
+          if (!list.includes(model.provider)) list.push(model.provider)
+        }
+        return list
+      }
+      const modelsOf = (provider: string): UiModelInfo[] => (
+        models.filter((model) => model.provider === provider)
+      )
+      /** 厂商显示名来自模型信息；插件没声明时退回 provider id。 */
+      const providerLabel = (provider: string): string => (
+        models.find((model) => model.provider === provider)?.providerName?.trim() || provider
+      )
+      const currentProvider = (): string => providerSelect.value || providers()[0] || ''
+
+      /** 重建厂商下拉；preferred 不在清单里时退回第一个厂商。 */
+      const renderProviderOptions = (preferred?: string): void => {
+        const list = providers()
+        providerSelect.replaceChildren()
+        for (const provider of list) {
+          const option = document.createElement('option')
+          option.value = provider
+          option.textContent = providerLabel(provider)
+          option.title = provider
+          providerSelect.append(option)
+        }
+        const wanted = preferred && list.includes(preferred) ? preferred : list[0] ?? ''
+        if (wanted) providerSelect.value = wanted
+        providerSelect.hidden = list.length <= 1
+      }
+
+      /** 按当前厂商重建模型下拉；preferred 属于该厂商时优先选中。 */
+      const renderModelOptions = (preferred?: string): void => {
+        const provider = currentProvider()
+        const list = modelsOf(provider)
+        const known = (value: string | undefined): boolean => (
+          value !== undefined && list.some((model) => optionValue(model) === value)
+        )
+        modelSelect.replaceChildren()
+        for (const model of list) {
+          const option = document.createElement('option')
+          option.value = optionValue(model)
+          option.textContent = model.name ?? model.id
+          const hints = [
+            model.contextWindow ? `窗口 ${model.contextWindow}` : '',
+            model.maxOutputTokens ? `输出上限 ${model.maxOutputTokens}` : '',
+          ].filter(Boolean)
+          if (hints.length > 0) option.title = hints.join(' · ')
+          modelSelect.append(option)
+        }
+        const remembered = lastModelOfProvider.get(provider)
+        const wanted = known(preferred) ? preferred : known(remembered) ? remembered : list[0] ? optionValue(list[0]) : ''
+        if (wanted) modelSelect.value = wanted
+        const model = selectedModel()
+        if (model) lastModelOfProvider.set(model.provider, optionValue(model))
+        modelSelect.disabled = runningState || list.length === 0
+      }
 
       const persistSelection = (): void => {
         const model = selectedModel()
@@ -2167,6 +2268,7 @@ const plugin: UiPluginDefinition = {
       const loadModels = async (): Promise<void> => {
         if (!bridge?.listModels) return
         const previous = modelSelect.value
+        const previousProvider = providerSelect.value
         let saved: UiLlmSelection | null = null
         try {
           saved = (await bridge.getLlmSelection?.()) ?? null
@@ -2183,25 +2285,15 @@ const plugin: UiPluginDefinition = {
         } catch {
           // 宿主不支持记忆时沿用内存值。
         }
-        modelSelect.replaceChildren()
-        for (const model of models) {
-          const option = document.createElement('option')
-          option.value = optionValue(model)
-          option.textContent = `${model.provider} / ${model.name ?? model.id}`
-          const hints = [
-            model.contextWindow ? `窗口 ${model.contextWindow}` : '',
-            model.maxOutputTokens ? `输出上限 ${model.maxOutputTokens}` : '',
-          ].filter(Boolean)
-          if (hints.length > 0) option.title = hints.join(' · ')
-          modelSelect.append(option)
-        }
-        const preferred = previous !== ''
-          ? previous
-          : (saved ? valueOf(saved.provider, saved.model) : '')
-        if (preferred !== '' && models.some((model) => optionValue(model) === preferred)) {
-          modelSelect.value = preferred
-        }
-        modelSelect.disabled = models.length === 0
+        const known = new Set(models.map((model) => optionValue(model)))
+        // 优先沿用本次运行的选择，其次宿主上次保存的选择。
+        const preferred = [previous, saved ? valueOf(saved.provider, saved.model) : '']
+          .find((value) => value !== '' && known.has(value)) ?? ''
+        const preferredProvider = previousProvider !== '' && providers().includes(previousProvider)
+          ? previousProvider
+          : (preferred !== '' ? (JSON.parse(preferred) as [string, string])[0] : '')
+        renderProviderOptions(preferredProvider)
+        renderModelOptions(preferred !== '' ? preferred : undefined)
         syncReasoning()
         // 旧版本只保存了单一 reasoning：首次迁移到按模型记忆里。
         if (previous === '' && saved?.reasoning && !reasoningSelect.hidden) {
@@ -2217,7 +2309,16 @@ const plugin: UiPluginDefinition = {
         sync()
       }
 
+      providerSelect.addEventListener('change', () => {
+        // 换了厂商就换成该厂商上次用的模型（没有则第一个），并记住这次选择。
+        renderModelOptions()
+        syncReasoning()
+        persistSelection()
+        sync()
+      })
       modelSelect.addEventListener('change', () => {
+        const model = selectedModel()
+        if (model) lastModelOfProvider.set(model.provider, optionValue(model))
         syncReasoning()
         persistSelection()
       })
@@ -2535,6 +2636,7 @@ const plugin: UiPluginDefinition = {
         stop.disabled = !runningState
         input.disabled = runningState || !bridge?.runAgent
         modelSelect.disabled = runningState || models.length === 0
+        providerSelect.disabled = runningState || providers().length === 0
         reasoningSelect.disabled = runningState || reasoningSelect.hidden
         newSession.disabled = runningState
         status.textContent = bridge?.runAgent

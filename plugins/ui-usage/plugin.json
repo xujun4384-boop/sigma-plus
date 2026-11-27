@@ -1,0 +1,10 @@
+{
+  "id": "ui-usage",
+  "name": "厂商用量",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "右侧栏显示各厂商账户余额与配额用量，数据来自 provider-usage 插件",
+  "entry": "./src/index.ts",
+  "permissions": ["rpc:provider-usage:query"]
+}

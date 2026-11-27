@@ -107,6 +107,14 @@
       "path": "plugins/notify-desktop"
     },
     {
+      "id": "app-restart",
+      "path": "plugins/app-restart"
+    },
+    {
+      "id": "provider-usage",
+      "path": "plugins/provider-usage"
+    },
+    {
       "id": "project-memory",
       "path": "plugins/project-memory"
     },

@@ -1288,7 +1288,23 @@ export const MODELS_SCRIPT = `(async () => {
     }
     return false;
   };
-  const registered = async (needle) => {
+  // 模型选择是「先厂商、后模型」两级：先切到厂商，再看模型下拉里有没有目标模型。
+  const providerSelectOf = () => document.querySelector('[data-chat-control="provider"]');
+  const pickProvider = async (provider) => {
+    for (let i = 0; i < 50; i += 1) {
+      await sleep();
+      const select = providerSelectOf();
+      if (!select) continue;
+      if (![...select.options].some((option) => option.value === provider)) continue;
+      if (select.value === provider) return true;
+      select.value = provider;
+      select.dispatchEvent(new Event('change'));
+      return true;
+    }
+    return false;
+  };
+  const registered = async (needle, provider) => {
+    if (provider && !await pickProvider(provider)) return false;
     for (let i = 0; i < 50; i += 1) {
       await sleep();
       const select = document.querySelector('[data-chat-control="model"]');
@@ -1318,9 +1334,10 @@ export const MODELS_SCRIPT = `(async () => {
   keyInput.value = 'sk-smoke-test';
   if (!await confirmModal()) return 'MODELS_PRESET_CONFIRM';
   if (!await waitRows(1)) return 'MODELS_PRESET_ROW ' + routeRows().length;
-  if (!await registered('DeepSeek Reasoner')) return 'MODELS_PRESET_NOT_REGISTERED';
+  if (!await registered('DeepSeek Reasoner', 'deepseek')) return 'MODELS_PRESET_NOT_REGISTERED';
 
   // 2. 在聊天里选中它，选择应落盘（重启后由宿主恢复）
+  await pickProvider('deepseek');
   const chatSelect = document.querySelector('[data-chat-control="model"]');
   if (!chatSelect) return 'MODELS_NO_CHAT_SELECT';
   const target = [...chatSelect.options]

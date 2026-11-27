@@ -191,6 +191,8 @@ export type LlmModality = 'text' | 'image'
 
 export interface LlmModelInfo {
   provider: string
+  /** 厂商显示名（路由配置里的名称）；界面按厂商分组时用它做标题。 */
+  providerName?: string
   id: string
   name?: string
   /** 上下文窗口（提示 + 输出）。 */

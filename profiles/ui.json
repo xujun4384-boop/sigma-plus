@@ -17,6 +17,8 @@
     { "id": "ui-file-tree", "path": "plugins/ui-file-tree" },
     { "id": "ui-sessions", "path": "plugins/ui-sessions" },
     { "id": "ui-schedule", "path": "plugins/ui-schedule" },
+    { "id": "ui-usage", "path": "plugins/ui-usage" },
+    { "id": "ui-restart", "path": "plugins/ui-restart" },
     { "id": "ui-mcp", "path": "plugins/ui-mcp" },
     { "id": "ui-skills", "path": "plugins/ui-skills" },
     { "id": "ui-project-memory", "path": "plugins/ui-project-memory" },

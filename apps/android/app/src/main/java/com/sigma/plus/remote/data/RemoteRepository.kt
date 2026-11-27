@@ -450,7 +450,7 @@ class RemoteRepository(
                 val obj = row as? JsonObject ?: return@mapNotNull null
                 val provider = obj.str("provider") ?: return@mapNotNull null
                 val id = obj.str("id") ?: return@mapNotNull null
-                ModelInfo(provider, id, obj.str("name"))
+                ModelInfo(provider, id, obj.str("name"), obj.str("providerName"))
             }
             _models.value = parsed
             val current = _selectedModel.value

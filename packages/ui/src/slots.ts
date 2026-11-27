@@ -161,6 +161,8 @@ export interface UiWindowControl {
 /** 模型能力摘要：UI 用它做选择器与上下文提示。 */
 export interface UiModelInfo {
   provider: string
+  /** 厂商显示名；选择器按厂商分组/分步展示时用它，缺省退回 provider。 */
+  providerName?: string
   id: string
   name?: string
   contextWindow?: number

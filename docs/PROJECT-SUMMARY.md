@@ -26,6 +26,8 @@ Sigma_Plus/
 │   ├── Python 运行时          python-bridge / python-echo
 │   ├── 工具能力               tool-fs / tool-shell / tool-skill / tool-subagent / tool-todo /
 │   │                         tool-ask-user / tool-deliver / terminal / schedule / workspace
+│   ├── 厂商用量               provider-usage（配置驱动的余额 / 配额查询，不内置厂商清单）
+│   ├── 应用重启               app-restart（app_restart 工具 + restart RPC；模型与界面都能热重启，非 Electron 宿主返回可操作错误）
 │   ├── 执行安全               shell-guard（放行/拒绝/审批判定）/ sandbox-windows-acl（Windows 受限令牌，默认关闭）
 │   ├── 桌面集成               notify-desktop（任务结束弹系统通知；非 Electron 宿主静默跳过）
 │   ├── 上下文与记忆           context-budget / context-compaction / client-memory-prompt / project-memory
@@ -34,16 +36,16 @@ Sigma_Plus/
 │   ├── UI 布局                ui-layout-default / ui-layout-compact / ui-plugin-panels
 │   ├── UI 面板                ui-chat / ui-sessions / ui-preview / ui-preview-welcome / ui-file-tree /
 │   │                         ui-diff / ui-terminal / ui-todo / ui-subagent / ui-turn-stats /
-│   │                         ui-turn-changes / ui-workspace-extra / ui-tools
+│   │                         ui-turn-changes / ui-workspace-extra / ui-tools / ui-usage
 │   ├── UI 设置页              ui-settings / ui-skills / ui-mcp / ui-market / ui-schedule /
-│   │                         ui-project-memory / ui-remote-access
+│   │                         ui-project-memory / ui-remote-access / ui-restart
 │   ├── UI 通用                ui-approval / ui-ask-user / ui-attachment / ui-font / ui-window-controls / ui-voice-input
 │   └── 早期骨架（未进 profile） ui-plugin-manager / ui-layout-inspector / ui-statusbar
 ├── apps/desktop/             # Electron 壳（无边框窗口、sigma:// 协议、IPC、smoke）
 ├── apps/relay/               # 公网中转（ws 隧道；RELAY_HOST_KEY / RELAY_PORT / RELAY_MAX_FRAME_MB）
 ├── apps/android/             # Android 手机端（Kotlin + Compose，com.sigma.plus.remote）
 ├── mcp/                      # 20 个可直接接入的本地 MCP server（office / playwright / 搜索 / 图像音视频 / 邮件 / 地图 …）
-├── market/skills/            # 36 个技能（市场源）
+├── market/skills/            # 37 个技能（市场源）
 ├── python/sigma_plugin_sdk/  # Python 插件 SDK（握手、JSON-RPC 服务端、取消）
 ├── profiles/                 # 插件组合：base.json（内核能力）/ ui.json（界面）/ python.json
 ├── scripts/                  # pack-plugin.ts（插件打包）、import-skill.ts（技能导入）
@@ -97,9 +99,11 @@ Sigma_Plus/
 - **契约**（`packages/ui/src/slots.ts`）：四类贡献 —— 插槽面板 `contributions`、布局 `layouts`、设置页 `settingsPages`、UI 插件 `apps`。`UiContext` 提供 `hasContributions(slot)`、`events`、`plugins` 管理 API、`ui`（主题/布局）、`addStyle`。
 - **渲染器**：先渲染活动布局，再按 `[data-ui-slot]` 填充面板；`chrome:'none'` 直接注入；单插件异常隔离。
 - **布局插件**：栏位类名 `pane-*` 避免与插件根类名冲突；只给有面板的插槽建栏位（关掉文件树后自动铺满）；拖拽条 `bindResizer` + 宽度钳制；各布局的面板宽度写回 `ui-state.json` 的 `layoutState`，切换布局互不覆盖。
-- **聊天区**：流式增量渲染（文本 + 可折叠「思考过程」）、模型 / 思考档位下拉、工具调用行内展示；`ui-subagent` 把子代理的完整过程嵌在对应工具行里；`ui-turn-stats` 每轮结束显示耗时 / token / tok·s / 上下文占用；`ui-turn-changes` 列出本轮新增修改的文件与增删行数（点击进预览）；`ui-todo`、`ui-terminal` 在文件栏列任务清单与命令输出；`ui-voice-input` 在输入区提供语音按钮（后端由 `voice-local` 之类平台插件注册）。`ui-attachment` 提供加号菜单，通过 `chat/composer/ready.addFiles` 复用 ui-chat 的附件链路：图片发送 image parts，其它文件作为路径引用交给工具读取；系统文件选择由宿主 `selectFiles` 桥提供，插件不依赖 Electron。
+- **聊天区**：流式增量渲染（文本 + 可折叠「思考过程」）、厂商 / 模型两级下拉（先选厂商再选该厂商下的模型；厂商只有一家时第一级自动隐藏，切厂商会回到该厂商上次选的模型）、思考档位下拉、工具调用行内展示；`ui-subagent` 把子代理的完整过程嵌在对应工具行里；`ui-turn-stats` 每轮结束显示耗时 / token / tok·s / 上下文占用；`ui-turn-changes` 列出本轮新增修改的文件与增删行数（点击进预览）；`ui-todo`、`ui-terminal` 在文件栏列任务清单与命令输出；`ui-voice-input` 在输入区提供语音按钮（后端由 `voice-local` 之类平台插件注册）。`ui-attachment` 提供加号菜单，通过 `chat/composer/ready.addFiles` 复用 ui-chat 的附件链路：图片发送 image parts，其它文件作为路径引用交给工具读取；系统文件选择由宿主 `selectFiles` 桥提供，插件不依赖 Electron。
 - **交互弹层**：`ui-approval`（命令需要批准时确认，无应答按拒绝）、`ui-ask-user`（单选 / 多选 / 开放输入的问答表单），分别对接内核 `approval` / `questions` 服务。
 - **左栏 / 预览**：会话列表（`ui-sessions`，点击继续）、定时任务（`ui-schedule`）、文件树 + 附加目录（`ui-file-tree` / `ui-workspace-extra`）、只读代码高亮预览（`ui-preview` + 无文件时的 `ui-preview-welcome` 动画）、改动对比（`ui-diff`）。
+- **厂商用量**：右侧栏「用量」页签（`ui-usage`）展示各服务商的余额与配额进度条：余额一行一条（带币种），配额主读数是「已用百分比」，计数与重置时间放备注行；只有百分比可读的接口不展示换算出来的「剩余 100 制计数」。数据来自 `provider-usage` 插件的配置：每条厂商声明接口地址、鉴权引用名、以及从返回 JSON 取值用的路径（如 `balance_infos[0].total_balance`、`limits[0].detail.remaining`、`remainingPercent`，数组可用 `items` + `where` 按字段筛选某一项），代码不认厂商、也没有厂商白名单；结果默认缓存 60 秒，面板 5 分钟自动刷新。
+- **应用重启**：设置页「应用」页签（`ui-restart`）提供二次确认的重启按钮，调用内核插件 `app-restart` 的 `restart` RPC；模型侧对应 `app_restart` 工具（手机端远程会话同样可用）。模型触发时会等本轮回复结束再重启，界面触发则立即重启；重启走 Electron 的 `relaunch` + 正常退出（`before-quit` 清理内核），退出被拦住时兜底强退。非 Electron 宿主返回可操作错误。
 - **设置**：左上角三横线呼出左侧抽屉（`translateX`，Esc/遮罩关闭，DOM 跨渲染复用）。页签：通用 / 模型 / 插件 / 技能 / MCP / 市场 / 项目记忆 / 远程访问 / 自定义设置页。
 - **模型页**：按 provider 插件自动分区（`kind=provider` 且配置含 `routes` 数组）；只显示服务摘要行（名称/id/地址/模型数 + 编辑/删除），增删改在居中的 720px 弹窗里完成。
   - 弹窗分「预设服务 / 自定义服务」：预设只选厂家下拉 + 一个 API Key（其余在折叠的高级设置里）；自定义才展开全部字段；编辑沿用同一形态。
@@ -148,6 +152,7 @@ Sigma_Plus/
 - 定时任务提醒：`RemoteBackgroundService` 常驻（`dataSync` 前台服务、IMPORTANCE_MIN 通知）保持到「当前电脑」的连接；`ReminderAlarm` 每 30s 精确唤醒（Doze 下系统降到约 9 分钟）调用 `ReminderPuller` 用一条短连接补拉积压；`BootReceiver` 开机恢复。提醒队列存在电脑端 `remote/notifications.json`，按设备确认水位；只有当前选中的电脑会投递，其余电脑的通知自然积压。通知走 `sigma_reminder` 高重要性渠道，Android 13+ 启动时申请 `POST_NOTIFICATIONS`。
 - 定时任务页：列出电脑端全部任务（时间描述在手机端由 `timing` 翻译成中文），支持新建（一次 / 每天 / 每周 / 间隔 + 提醒开关）、暂停/启用、立即执行、删除；cron 与指定会话等复杂规则仍留给电脑端。
 - 产物交付：电脑端 `tool-deliver` 提供 `deliver_file` 工具（文档 / 图片 / 音视频 / 压缩包；代码、配置、md/json 一律拒绝），并从每轮工具 `changes` 兜底推导；清单里带绝对路径、大小与种类，字节由 `artifacts.read` 按 4MB 分块（base64）回到手机。手机在会话页底部显示「可下载文件」卡片，下载落进系统 `Download/Sigma Plus`（API 29+ 走 MediaStore，低版本走 App 私有下载目录 + FileProvider），带百分比进度，完成后可直接用系统应用打开。
+- 模型选择：底部弹层两级——先列厂商（用电脑端下发的 `providerName`，并标出当前厂商与模型数量），点进去才是该厂商的模型；选中项记在手机本地（`lastProvider/lastModel`），随 `agent.run` 传给电脑端。与电脑端输入区的「先厂商、后模型」结构一致。
 - 手机端附件上传：输入区「＋」可拍照/选图（系统 Photo Picker，无需存储权限）或选文件（SAF 多选）。图片以 base64 走 `agent.run.images`（与桌面端同一套 image parts）；其它文件用 `files.upload` 分块传到电脑端 `<home>/uploads/<uploadId>/<文件名>`，再按「路径引用」拼进提示词，由模型用 `read` 读取——两端附件语义因此一致，会话日志回放逻辑不用改。
 - 系统分享接入：清单里挂 `ACTION_SEND`（`text/plain` 与 `*/*`）+ `singleTask`，分享面板里显示「发送到 Sigma Plus」。文本/链接进应用级 `SharedInbox`，界面自动跳到聊天页并弹出预览层（有链接时用 WebView 渲染网页，失败回退纯文本），下方可补一句指令再发送；分享的文件当场复制到 `cacheDir/shared`（临时授权只在 intent 内有效），再走普通附件链路。
 - 桌面端定时任务面板同样是「简单 + 高级」：常驻只放名称 / 指令 / 规则（一次=多少分钟后、每天 / 每周=时间、间隔=分钟）/ 到点提醒；Cron、投递目标、会话、工作目录收进「高级」折叠区。
@@ -245,6 +250,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - **占位页**：底部导航的「设置」是只读展示，「我的」仍是占位。
 - **产物传输**：走现有 WS 分块（4MB/块，base64 后约 5.4MB），受中转单帧 32MB 与 `tool-deliver.maxFileBytes`（默认 500MB）限制；图片不做会话内联预览，大视频建议后续改 relay HTTP 流式。
 - **产物只发手机不落桌面**：桌面端目前没有产物清单面板。
+- **厂商用量只支持 Bearer 鉴权**：需要 HMAC 签名（如火山引擎账单 QueryBalanceAcct）的接口不能直接用路径配置，目前未支持；返回非 JSON 或路径不匹配会显示具体原因。
+- **应用重启仅在桌面端可用**：依赖 Electron 的 `app.relaunch()`，Web 预览与 CLI 宿主会返回可操作错误；重启会中断正在运行的一轮任务（模型触发时至少等本轮回复结束）。
 - **UI 骨架插件**：`ui-plugin-manager / ui-layout-inspector / ui-statusbar` 是最早期骨架，未挂进默认 profile。
 - **仓库卫生**：`apps/android`、`apps/relay`、`plugins/remote-access` 曾长期未提交，2026-11-25 才纳入版本管理；根目录的 `.tmp-sigma-*.png` 调试截图已清理。
 

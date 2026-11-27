@@ -984,6 +984,7 @@ function registerIpc(): void {
   ipcMain.handle('sigma:llm:list-models', () => (
     kernel?.llm.listModels().map((model) => ({
       provider: model.provider,
+      ...(model.providerName ? { providerName: model.providerName } : {}),
       id: model.id,
       ...(model.name ? { name: model.name } : {}),
       ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),

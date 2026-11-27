@@ -1655,6 +1655,22 @@
           }
         }
       ]
+    },
+    {
+      "id": "app-restart",
+      "name": "应用重启",
+      "version": "0.1.0",
+      "kind": "skill",
+      "description": "热重启 Sigma Plus：模型调用 app_restart 即可让新装的插件、修改的配置与界面改动生效；桌面端自动重开，手机端自动重连",
+      "components": [
+        {
+          "type": "skill",
+          "id": "app-restart",
+          "source": {
+            "dir": "skills/app-restart"
+          }
+        }
+      ]
     }
   ]
 }
