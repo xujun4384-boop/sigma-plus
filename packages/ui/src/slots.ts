@@ -373,6 +373,10 @@ export interface UiHostBridge {
   readSession?(id: string): Promise<UiSessionDetail>
   /** 删除会话日志（含媒体附件）。 */
   deleteSession?(id: string): Promise<void>
+  /** 上次打开的会话 id：重启后据此回到原会话。 */
+  getLastSessionId?(): Promise<string | null>
+  /** 记住当前打开的会话；传 null 表示回到新会话。 */
+  setLastSessionId?(id: string | null): Promise<void>
   onAgentState?(listener: (payload: { runId: string; sessionId?: string; active: boolean; phase?: string; origin?: 'desktop' | 'remote' }) => void): UiCleanup
   onAgentEvent?(listener: (payload: UiAgentEventEnvelope) => void): UiCleanup
   onAgentDelta?(listener: (payload: UiAgentDeltaEnvelope) => void): UiCleanup

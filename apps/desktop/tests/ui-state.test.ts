@@ -21,6 +21,7 @@ test('UI 状态持久化启停与活动布局', async () => {
     extrasByWorkspace: {},
     layoutState: {},
     watchWorkspace: false,
+    lastSessionId: null,
   })
   assert.equal(store.isEnabled('ui-chat'), true)
 
@@ -47,6 +48,14 @@ test('UI 状态持久化启停与活动布局', async () => {
     reasoning: 'high',
   })
   assert.equal(stateAfterRestart.workspacePath, 'C:/work/project')
+
+  // 上次打开的会话也要跨重启保留：重启后回到原会话，而不是空白新会话。
+  await restarted.setLastSessionId('session-abc')
+  const resumed = await new UiStateStore(file).load()
+  assert.equal(resumed.lastSessionId, 'session-abc')
+  await restarted.setLastSessionId(null)
+  const cleared = await new UiStateStore(file).load()
+  assert.equal(cleared.lastSessionId, null)
 
   // 思考档位按模型分别记住；空串表示用户显式选了「默认」，与「没记过」区分。
   await restarted.setReasoningEffort('deepseek', 'reasoner', 'low')

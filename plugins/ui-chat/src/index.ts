@@ -17,6 +17,7 @@ import type {
   UiLlmSelection,
   UiModelInfo,
   UiPluginDefinition,
+  UiSessionSummary,
 } from '@sigma-plus/ui'
 import { fileTypeStyle, iconMarkup } from '@sigma-plus/ui'
 
@@ -1021,6 +1022,9 @@ function renderMarkdown(container: HTMLElement, source: string): void {
   wrapTables(container)
   enhanceCode(container)
 }
+
+/** 本次应用运行里是否已经尝试过恢复上次的会话；切布局重挂面板时不重复打开。 */
+let lastSessionRestored = false
 
 const plugin: UiPluginDefinition = {
   id: 'ui-chat',
@@ -2340,10 +2344,11 @@ const plugin: UiPluginDefinition = {
       const openSession = async (
         id: string,
         target?: { messageIndex: number; textBlockIndex: number },
+        quiet = false,
       ): Promise<void> => {
         if (!bridge?.readSession) return
         const revision = ++openRevision
-        status.textContent = '读取会话…'
+        if (!quiet) status.textContent = '读取会话…'
         clearAttachments()
         try {
           const detail = await bridge.readSession(id)
@@ -2396,14 +2401,43 @@ const plugin: UiPluginDefinition = {
           }
           updateJump()
           context.events.emit('session/opened', { id })
+          // 记住这次打开的会话：重启（含热重启）后回到这里，而不是停在空白新会话。
+          void bridge?.setLastSessionId?.(id)
           if (!targetFound) status.textContent = '会话已打开，但这条记录已更新，无法定位原文'
-          else if (detail.cwd && detail.isCurrentWorkspace === false) {
-            status.textContent = `正在查看其他工作区会话；续聊仍在 ${detail.cwd} 中执行，当前工作区未切换`
-          } else status.textContent = `已打开会话 ${id.slice(0, 8)}，继续输入即可接着聊`
+          else if (!quiet) {
+            if (detail.cwd && detail.isCurrentWorkspace === false) {
+              status.textContent = `正在查看其他工作区会话；续聊仍在 ${detail.cwd} 中执行，当前工作区未切换`
+            } else status.textContent = `已打开会话 ${id.slice(0, 8)}，继续输入即可接着聊`
+          }
         } catch (error) {
           if (revision !== openRevision) return
           status.textContent = `读取会话失败: ${error instanceof Error ? error.message : String(error)}`
         }
+      }
+
+      /** 重启后回到上次打开的会话（与手机端一致）；只会尝试一次，失败就安静跳过。 */
+      async function restoreLastSession(): Promise<void> {
+        if (lastSessionRestored) return
+        lastSessionRestored = true
+        let last: string | null | undefined
+        try {
+          last = await bridge?.getLastSessionId?.()
+        } catch {
+          return
+        }
+        if (typeof last !== 'string' || !last.trim() || sessionId !== null || runningState) return
+        let list: UiSessionSummary[] = []
+        try {
+          list = (await bridge?.listSessions?.()) ?? []
+        } catch {
+          return
+        }
+        if (!list.some((item) => item.id === last)) {
+          // 会话已删除或属于别的工作区：清掉记录，别每次启动都白试一次。
+          void bridge?.setLastSessionId?.(null)
+          return
+        }
+        await openSession(last, undefined, true)
       }
 
       const offOpen = context.events.on('session/open', (payload) => {
@@ -2424,6 +2458,7 @@ const plugin: UiPluginDefinition = {
         resetTodo()
         clearAttachments()
         clearConversation()
+        void bridge?.setLastSessionId?.(null)
         status.textContent = '会话已删除'
       })
 
@@ -2471,6 +2506,7 @@ const plugin: UiPluginDefinition = {
         resetTodo()
         clearAttachments()
         clearConversation()
+        void bridge?.setLastSessionId?.(null)
         status.textContent = '新会话'
       })
 
@@ -2944,6 +2980,7 @@ const plugin: UiPluginDefinition = {
 
       sync()
       void loadModels()
+      void restoreLastSession()
       emitComposerReady()
 
       return () => {

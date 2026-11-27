@@ -27,6 +27,8 @@ export interface UiState {
   layoutState: Record<string, Record<string, LayoutValue>>
   /** 是否监听工作区文件变化：默认关闭，按需在设置里打开。 */
   watchWorkspace: boolean
+  /** 上次打开的会话；重启或重开面板时回到这里，手机端不依赖它。 */
+  lastSessionId: string | null
 }
 
 /** 布局状态的取值只允许基元，避免存进无法序列化的结构。 */
@@ -44,6 +46,7 @@ const DEFAULT_STATE: UiState = {
   extrasByWorkspace: {},
   layoutState: {},
   watchWorkspace: false,
+  lastSessionId: null,
 }
 
 function workspaceKey(root: string): string {
@@ -78,6 +81,9 @@ export class UiStateStore {
         reasoningByModel: sanitizeReasoning(parsed.reasoningByModel),
         layoutState: sanitizeLayoutState(parsed.layoutState),
         watchWorkspace: parsed.watchWorkspace === true,
+        lastSessionId: typeof parsed.lastSessionId === 'string' && parsed.lastSessionId !== ''
+          ? parsed.lastSessionId
+          : null,
         llmSelection: selection
           && typeof selection.provider === 'string'
           && typeof selection.model === 'string'
@@ -168,6 +174,16 @@ export class UiStateStore {
   /** 开关工作区文件监听；默认关闭，避免大项目构建产物拖慢主进程。 */
   async setWatchWorkspace(enabled: boolean): Promise<void> {
     this.#state.watchWorkspace = enabled
+    await this.#save()
+  }
+
+  /** 上次打开的会话 id；null 表示新会话或还没打开过。 */
+  lastSessionId(): string | null {
+    return this.#state.lastSessionId
+  }
+
+  async setLastSessionId(id: string | null): Promise<void> {
+    this.#state.lastSessionId = id
     await this.#save()
   }
 

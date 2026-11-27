@@ -130,6 +130,7 @@ class RemoteRepository(
                     if (_models.value.isEmpty()) loadModels()
                     refreshSessions()
                     refreshActiveRuns()
+                    reconcileRunningState()
                     loadWorkspace()
                     refreshScheduleQuietly()
                     val resume = prefs.lastSessionId
@@ -537,6 +538,40 @@ class RemoteRepository(
         _activeRuns.value = runCatching { fetchActiveRuns() }.getOrDefault(emptyList())
     }
 
+    /**
+     * 重连后对齐「本地这一轮还在跑」的状态：电脑端可能已经重启（例如热重启），
+     * 原来的 run 早就不在了。不清理的话手机会一直转圈，发送也会被 running 直接挡掉。
+     */
+    private suspend fun reconcileRunningState() {
+        val chat = _chat.value
+        if (!chat.running) return
+        val runs = runCatching { fetchActiveRuns() }.getOrNull() ?: return
+        _activeRuns.value = runs
+        val alive = runs.any { run ->
+            (chat.runId != null && run.runId == chat.runId) ||
+            (!chat.sessionId.isNullOrBlank() && run.sessionId == chat.sessionId)
+        }
+        if (alive) return
+        clearLocalRun(chat.runId)
+    }
+
+    /** 电脑端已经没有这个 run：收起本地运行态，并按需补读一次历史（不整页重绘）。 */
+    private suspend fun clearLocalRun(runId: String?) {
+        val chat = _chat.value
+        if (runId != null && chat.runId != null && chat.runId != runId) return
+        val sessionId = chat.sessionId
+        _chat.update {
+            it.copy(
+                running = false,
+                runId = null,
+                loading = false,
+                streamingText = "",
+                streamingReasoning = "",
+            )
+        }
+        if (!sessionId.isNullOrBlank()) openSession(sessionId, remember = false, silent = true)
+    }
+
     private suspend fun fetchActiveRuns(): List<ActiveRunInfo> =
         parseActiveRuns(client.rpc(Methods.AGENT_ACTIVE) as? JsonArray)
 
@@ -724,14 +759,16 @@ class RemoteRepository(
 
     fun cancel() {
         val runId = _chat.value.runId ?: return
-        // 服务端状态是最终事实；发出取消后等待 turn/end / active-runs 同步。
+        // 服务端状态是最终事实：能取消就等 turn/end；取消不了说明这个 run 已经不在了
+        // （例如电脑端重启过），本地必须收尾，否则会一直转圈。
         scope.launch {
-            runCatching {
-                client.rpc(
+            val cancelled = runCatching {
+                (client.rpc(
                     Methods.AGENT_CANCEL,
                     buildJsonObject { put("runId", runId) },
-                )
-            }
+                ) as? JsonObject)?.bool("cancelled") == true
+            }.getOrDefault(false)
+            if (!cancelled) clearLocalRun(runId)
         }
     }
 

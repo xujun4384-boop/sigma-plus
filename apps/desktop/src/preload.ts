@@ -133,6 +133,9 @@ contextBridge.exposeInMainWorld('sigma', {
   searchSessions: (query: string, scope: string) => ipcRenderer.invoke('sigma:sessions:search', { query, scope }),
   readSession: (id: string) => ipcRenderer.invoke('sigma:sessions:read', { id }),
   deleteSession: (id: string) => ipcRenderer.invoke('sigma:sessions:delete', { id }),
+  /** 上次打开的会话：重启后回到原会话，而不是停在空白新会话。 */
+  getLastSessionId: () => ipcRenderer.invoke('sigma:sessions:last:get'),
+  setLastSessionId: (id: string | null) => ipcRenderer.invoke('sigma:sessions:last:set', { id }),
   onAgentEvent: (listener: (payload: unknown) => void) => {
     const handler = (_event: unknown, payload: unknown): void => listener(payload)
     ipcRenderer.on('sigma:agent:event', handler)

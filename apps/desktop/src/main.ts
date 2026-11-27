@@ -1204,6 +1204,15 @@ function registerIpc(): void {
     return { id }
   })
 
+  ipcMain.handle('sigma:sessions:last:get', () => uiState.lastSessionId())
+
+  ipcMain.handle('sigma:sessions:last:set', async (_event, payload: unknown) => {
+    const id = (payload as { id?: unknown } | undefined)?.id
+    if (id !== null && id !== undefined && typeof id !== 'string') throw new Error('参数不合法')
+    await uiState.setLastSessionId(typeof id === 'string' && id !== '' ? id : null)
+    return {}
+  })
+
   ipcMain.handle('sigma:tools:list', () => (
     kernel?.tools.list().map((tool) => ({
       name: tool.name,
