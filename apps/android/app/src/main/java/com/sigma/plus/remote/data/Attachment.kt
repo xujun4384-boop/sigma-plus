@@ -98,3 +98,20 @@ fun readAttachmentBytes(context: Context, attachment: PendingAttachment): ByteAr
     return context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
         ?: error("无法读取文件：${attachment.name}")
 }
+
+/**
+ * 分享进来的文件没有持久读权限，先复制到应用缓存，再当作普通附件发送。
+ * 这样即使系统回收了临时授权，发送阶段仍能读到内容。
+ */
+fun cachedAttachment(
+    file: java.io.File,
+    name: String,
+    mimeType: String,
+): PendingAttachment = PendingAttachment(
+    id = UUID.randomUUID().toString(),
+    name = name.ifBlank { file.name },
+    mimeType = mimeType,
+    kind = if (mimeType in IMAGE_MIME_TYPES) AttachmentKind.Image else AttachmentKind.File,
+    uri = Uri.fromFile(file).toString(),
+    sizeBytes = file.length(),
+)

@@ -52,6 +52,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _attachmentStatus = MutableStateFlow<String?>(null)
     val attachmentStatus: StateFlow<String?> = _attachmentStatus.asStateFlow()
 
+    /** 系统分享面板送进来的文本与文件：界面消费后清空。 */
+    val sharedText = container.sharedInbox.text
+    val sharedAttachment = container.sharedInbox.attachment
+
+    fun consumeSharedText() {
+        container.sharedInbox.consumeText()
+    }
+
+    fun consumeSharedAttachment() {
+        container.sharedInbox.consumeAttachment()
+    }
+
     val connection = repository.connection
     val models = repository.models
     val selectedModel = repository.selectedModel

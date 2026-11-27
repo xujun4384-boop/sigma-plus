@@ -4,6 +4,7 @@ import android.content.Context
 import com.sigma.plus.remote.data.Prefs
 import com.sigma.plus.remote.data.RemoteClient
 import com.sigma.plus.remote.data.RemoteRepository
+import com.sigma.plus.remote.data.SharedInbox
 import com.sigma.plus.remote.service.NotificationCenter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +19,8 @@ class AppContainer(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val client = RemoteClient(prefs, scope)
     val repository = RemoteRepository(prefs, client, scope, appContext)
+    /** 系统分享面板进来的文本/文件，由界面消费。 */
+    val sharedInbox = SharedInbox()
     /** 定时任务提醒：连接建立时补拉、实时事件到达时弹通知。 */
     val notifications = NotificationCenter(appContext, client)
 

@@ -1,5 +1,10 @@
 package com.sigma.plus.remote.ui
 
+import android.annotation.SuppressLint
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -107,12 +112,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.sigma.plus.remote.R
 import com.sigma.plus.remote.data.ApprovalUi
 import com.sigma.plus.remote.data.ArtifactDownload
 import com.sigma.plus.remote.data.ArtifactInfo
 import com.sigma.plus.remote.data.ChatState
 import com.sigma.plus.remote.data.PendingAttachment
+import com.sigma.plus.remote.data.QuestionItemUi
 import com.sigma.plus.remote.data.describeAttachment
 import com.sigma.plus.remote.data.ChatStep
 import com.sigma.plus.remote.data.ChatTool
@@ -143,6 +150,10 @@ fun ChatScreen(
     artifacts: List<ArtifactInfo>,
     downloads: Map<String, ArtifactDownload>,
     attachmentStatus: String?,
+    sharedText: String?,
+    sharedAttachment: PendingAttachment?,
+    onConsumeSharedText: () -> Unit,
+    onConsumeSharedAttachment: () -> Unit,
     onBack: () -> Unit,
     onSend: (String, List<PendingAttachment>) -> Unit,
     onCancel: () -> Unit,
@@ -175,6 +186,21 @@ fun ChatScreen(
             val item = describeAttachment(context, uri) ?: continue
             if (attachments.none { it.uri == item.uri }) attachments += item
         }
+    }
+
+    // 从系统分享面板进来的内容：链接/文本弹预览层，文件直接进附件列表。
+    var shareDraft by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(sharedText) {
+        val text = sharedText ?: return@LaunchedEffect
+        if (text.isNotBlank()) shareDraft = text
+        onConsumeSharedText()
+    }
+    LaunchedEffect(sharedAttachment) {
+        val item = sharedAttachment ?: return@LaunchedEffect
+        if (attachments.none { it.uri == item.uri } && attachments.size < MAX_PHONE_ATTACHMENTS) {
+            attachments += item
+        }
+        onConsumeSharedAttachment()
     }
 
     val liveReasoning = if (chat.running) chat.streamingReasoning else ""
@@ -315,6 +341,19 @@ fun ChatScreen(
                 }
             }
         }
+    }
+
+    shareDraft?.let { text ->
+        ShareSheet(
+            sharedText = text,
+            onDismiss = { shareDraft = null },
+            onSend = { message ->
+                shareDraft = null
+                val outgoing = attachments.toList()
+                attachments.clear()
+                onSend(message, outgoing)
+            },
+        )
     }
 
     if (attachSheet) {
@@ -779,6 +818,182 @@ private fun ChatInputBar(
             }
         }
     }
+}
+
+/** 分享文本里的首条 http(s) 链接；没有就按纯文本预览。 */
+private fun extractShareUrl(text: String): String? = Regex("""https?://\S+""")
+    .find(text)
+    ?.value
+    ?.trimEnd { it in ",.;:!?、，。；：！？）)】]》>\"'" }
+
+/**
+ * 分享进来的内容预览：链接先渲染网页（失败回退纯文本），
+ * 下方可以让用户补一句「要它做什么」，留空就只发原文。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShareSheet(
+    sharedText: String,
+    onDismiss: () -> Unit,
+    onSend: (String) -> Unit,
+) {
+    val url = remember(sharedText) { extractShareUrl(sharedText) }
+    var instruction by remember(sharedText) { mutableStateOf("") }
+    var renderFailed by remember(url) { mutableStateOf(false) }
+    var loading by remember(url) { mutableStateOf(url != null) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "分享到 Sigma Plus",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (url != null) "链接" else "文本",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 240.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+            ) {
+                if (url != null && !renderFailed) {
+                    ShareWebPreview(
+                        url = url,
+                        onLoaded = { loading = false },
+                        onFailed = {
+                            loading = false
+                            renderFailed = true
+                        },
+                    )
+                } else {
+                    Text(
+                        text = sharedText,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+                if (loading && url != null && !renderFailed) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(22.dp),
+                        strokeWidth = 2.dp,
+                    )
+                }
+            }
+            Text(
+                text = url ?: sharedText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            BasicTextField(
+                value = instruction,
+                onValueChange = { instruction = it },
+                textStyle = TextStyle(
+                    fontSize = 14.sp,
+                    lineHeight = 22.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                maxLines = 3,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                decorationBox = { inner ->
+                    Box {
+                        if (instruction.isEmpty()) {
+                            Text(
+                                text = "需要它做什么？可留空直接发送",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+            Button(
+                onClick = {
+                    val message = buildString {
+                        if (instruction.isNotBlank()) {
+                            append(instruction.trim())
+                            append("\n\n")
+                        }
+                        append(sharedText.trim())
+                    }
+                    onSend(message)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("发送")
+            }
+        }
+    }
+}
+
+/** 网页预览：只关心主文档是否加载失败，子资源失败不影响回退判定。 */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun ShareWebPreview(
+    url: String,
+    onLoaded: () -> Unit,
+    onFailed: () -> Unit,
+) {
+    AndroidView(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(220.dp),
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                        onLoaded()
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?,
+                    ) {
+                        if (request?.isForMainFrame == true) onFailed()
+                    }
+                }
+                loadUrl(url)
+            }
+        },
+        onRelease = { view ->
+            view.stopLoading()
+            view.loadUrl("about:blank")
+            view.destroy()
+        },
+    )
 }
 
 /** 输入区里的附件条目：名称 + 大小 + 移除，图片与文件用不同图标区分。 */
@@ -1540,6 +1755,15 @@ private fun QuestionCard(
 ) {
     var selections by remember(question.id) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
     var customs by remember(question.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var index by remember(question.id) { mutableStateOf(0) }
+
+    val total = question.questions.size.coerceAtLeast(1)
+    // 与桌面端同一判定：有选择或有自定义输入即已作答；非必答题可以留空。
+    fun answered(item: QuestionItemUi): Boolean {
+        if (selections[item.id].orEmpty().isNotEmpty()) return true
+        if (customs[item.id].orEmpty().isNotBlank()) return true
+        return !item.required
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1547,14 +1771,65 @@ private fun QuestionCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("需要你的确认", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            for (item in question.questions) {
-                item.header?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "需要你的确认",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${index + 1} / $total",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            // 进度条：多题时能一眼看出还剩几题。
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth((index + 1).toFloat() / total)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
+
+            val item = question.questions.getOrNull(index)
+            if (item != null) {
+                item.header?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Text(item.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                item.detail?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.Top) {
+                    if (item.required) {
+                        Text(
+                            text = "*",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Text(
+                        text = item.question,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                item.detail?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 if (item.options.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1563,13 +1838,19 @@ private fun QuestionCard(
                             FilterChip(
                                 selected = selected,
                                 onClick = {
-                                    val current = selections[item.id].orEmpty()
-                                    val next = if (item.multiSelect) {
-                                        if (selected) current - option.label else current + option.label
+                                    if (item.multiSelect) {
+                                        val current = selections[item.id].orEmpty()
+                                        val next = if (selected) {
+                                            current - option.label
+                                        } else {
+                                            current + option.label
+                                        }
+                                        selections = selections + (item.id to next)
                                     } else {
-                                        setOf(option.label)
+                                        // 单选：选选项即清掉自定义输入，答案只有一个来源。
+                                        selections = selections + (item.id to setOf(option.label))
+                                        customs = customs - item.id
                                     }
-                                    selections = selections + (item.id to next)
                                 },
                                 label = { Text(option.label) },
                                 modifier = Modifier.fillMaxWidth(),
@@ -1587,17 +1868,60 @@ private fun QuestionCard(
                 }
                 OutlinedTextField(
                     value = customs[item.id].orEmpty(),
-                    onValueChange = { customs = customs + (item.id to it) },
-                    label = { Text(if (item.options.isEmpty()) "回答" else "补充说明（可选）") },
+                    onValueChange = { text ->
+                        customs = customs + (item.id to text)
+                        if (!item.multiSelect && text.isNotBlank()) {
+                            selections = selections - item.id
+                        }
+                    },
+                    label = { Text(if (item.options.isEmpty()) "回答" else "输入你的答案（覆盖选项）") },
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 3,
                 )
             }
-            Button(
-                onClick = { onSubmit(question, selections, customs) },
+
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("提交")
+                OutlinedButton(
+                    onClick = { if (index > 0) index -= 1 },
+                    enabled = index > 0,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                ) {
+                    Text("上一题", fontSize = 13.sp)
+                }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (dotIndex in question.questions.indices) {
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 3.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (dotIndex == index) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                                    },
+                                )
+                                .clickable { index = dotIndex },
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (index < total - 1) index += 1 else onSubmit(question, selections, customs)
+                    },
+                    enabled = item == null || answered(item),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                ) {
+                    Text(if (index < total - 1) "下一题" else "提交", fontSize = 13.sp)
+                }
             }
         }
     }

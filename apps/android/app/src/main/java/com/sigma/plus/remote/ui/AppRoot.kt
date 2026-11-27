@@ -92,6 +92,8 @@ fun AppRoot(initialLink: String? = null) {
     val artifacts by vm.artifacts.collectAsStateWithLifecycle()
     val artifactDownloads by vm.artifactDownloads.collectAsStateWithLifecycle()
     val attachmentStatus by vm.attachmentStatus.collectAsStateWithLifecycle()
+    val sharedText by vm.sharedText.collectAsStateWithLifecycle()
+    val sharedAttachment by vm.sharedAttachment.collectAsStateWithLifecycle()
     val themeMode by vm.themeMode.collectAsStateWithLifecycle()
     val hosts by vm.hosts.collectAsStateWithLifecycle()
     val activeHostId by vm.activeHostId.collectAsStateWithLifecycle()
@@ -128,6 +130,16 @@ fun AppRoot(initialLink: String? = null) {
             tab = HomeTab.Tasks
             screen = Screen.Home
         }
+    }
+
+    // 从系统分享面板进来：直接落到聊天页，让分享内容有地方展示。
+    // paired 也作为 key：未配对时先进配对页，配对完成后再跳一次。
+    LaunchedEffect(sharedText, sharedAttachment, paired) {
+        if (sharedText == null && sharedAttachment == null) return@LaunchedEffect
+        if (!paired) return@LaunchedEffect
+        if (chat.sessionId == null) vm.newChat()
+        tab = HomeTab.Tasks
+        screen = Screen.Chat
     }
 
     // 深链接始终按「添加一台电脑」处理：已绑定时是追加，不再覆盖原有配对。
@@ -300,6 +312,10 @@ fun AppRoot(initialLink: String? = null) {
                     artifacts = artifacts,
                     downloads = artifactDownloads,
                     attachmentStatus = attachmentStatus,
+                    sharedText = sharedText,
+                    sharedAttachment = sharedAttachment,
+                    onConsumeSharedText = vm::consumeSharedText,
+                    onConsumeSharedAttachment = vm::consumeSharedAttachment,
                     onBack = backToHome,
                     onSend = vm::send,
                     onCancel = vm::cancel,
