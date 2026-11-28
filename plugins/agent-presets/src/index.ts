@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import {
   toDisposable,
   type AgentPresetInput,
@@ -11,6 +12,9 @@ import { AgentPresetStore } from './store.ts'
 
 export const inject = ['rpc', 'paths']
 
+/** 出厂默认定义：随代码走，用户文件不存在时才使用。 */
+const DEFAULT_AGENTS = fileURLToPath(new URL('../agents.default.json', import.meta.url))
+
 /**
  * 预置智能体：统一持有自定义身份、工具边界与模型覆盖。
  *
@@ -22,7 +26,7 @@ export async function apply(ctx: Context): Promise<void> {
   const paths = ctx.require<KernelPaths>('paths')
   const rpc = ctx.require<PluginRpcRegistry>('rpc')
 
-  const store = new AgentPresetStore(paths.homeDir)
+  const store = new AgentPresetStore(paths.homeDir, DEFAULT_AGENTS)
   await store.load(ctx.logger)
 
   const listeners = new Set<() => void>()

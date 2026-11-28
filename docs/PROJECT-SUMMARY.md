@@ -71,7 +71,7 @@ Sigma_Plus/
   ⇒ 判断某个插件「有没有加载」不能只看 profile，必须同时看 `<home>/plugins`。
 - **核心服务**：`tools`、`session`、`credentials`、`events`、`runtimes`、`llm`（路由）、`rpc`、`approval`、`questions`、`guards`、`paths`、`configs`、`prompt`；`skills` 由技能发现插件提供，`workspace` 由 workspace 插件提供，`agent` 由 loop 插件提供，`voice-input` 由语音插件提供。受限插件要显式声明 `service:<name>` 才能取用敏感服务（tools / credentials / session / runtimes）。
 - **会话**：JSONL 追加（`SessionStore`），事件 `message/turn-start/turn-end/tool-*/error`。不变式：**模型可见 ⟺ 已记录**；流式增量只走 `onDelta` 给 UI、不入日志。
-- **子代理与预置智能体**：`tool-subagent` 把自包含任务交给新的 agent 会话执行。预置智能体由独立插件 `agent-presets` 持有，数据落在 `<home>/agents.json`（原子写、坏条目跳过），通过 `agent-presets` 服务对外提供 `list/get/defaultId/save/onChange`；设置页「智能体」是唯一编辑入口，增删改后服务通知订阅者，子代理的委派指引即时刷新，无需重启。每个智能体是一套 `id / name / description / system / tools / provider / model / reasoning / maxIterations`，是硬边界：工具白名单进 `includeTools`、模型覆盖直接进请求，不靠提示词约束；未知 id 直接失败并列出可选值，预设里写错工具名只告警。任务没指定 `agent` 时用默认项。实际使用的预设写入子会话 `session/meta.agentPreset`，父级结果行显示为「任务 1（reviewer）」。
+- **子代理与预置智能体**：`tool-subagent` 把自包含任务交给新的 agent 会话执行。预置智能体由独立插件 `agent-presets` 持有，数据落在 `<home>/agents.json`（原子写、坏条目跳过），通过 `agent-presets` 服务对外提供 `list/get/defaultId/save/onChange`；插件内另有出厂默认 `plugins/agent-presets/agents.default.json`，随代码走，用户文件不存在或损坏时回落到它，换一台机器首次启动即可用。设置页「智能体」是唯一编辑入口，增删改后服务通知订阅者，子代理的委派指引即时刷新，无需重启。每个智能体是一套 `id / name / description / system / tools / provider / model / reasoning / maxIterations`，是硬边界：工具白名单进 `includeTools`、模型覆盖直接进请求，不靠提示词约束；未知 id 直接失败并列出可选值，预设里写错工具名只告警。任务没指定 `agent` 时用默认项。实际使用的预设写入子会话 `session/meta.agentPreset`，父级结果行显示为「任务 1（reviewer）」。
 - **配置**：JSON Schema 子集（`default`、`required`、`enum`、`minItems`、`additionalProperties`、`format`/`title`/`hidden` 等 UI 提示），`validateConfig / applyDefaults / deepMerge`。
 
 ## 3. LLM 接入
@@ -181,7 +181,7 @@ Sigma_Plus/
 | `credentials.json` | 托管凭据（设置里填的 API Key） |
 | `sessions/*.jsonl` | 会话日志 |
 | `schedule.json` | 定时任务 |
-| `agents.json` | 预置智能体列表与默认智能体（`agent-presets` 插件持有，设置页「智能体」编辑） |
+| `agents.json` | 预置智能体列表与默认智能体（`agent-presets` 插件持有，设置页「智能体」编辑）；不存在或损坏时回落到插件内置的 `agents.default.json` |
 | `market-installed.json` | 已安装的市场条目 |
 | `diff-snapshots/` | 每轮改动前的文件快照（供 `ui-diff` 比对） |
 | `models/`、`runtimes/` | 本地模型与外部 runtime 的缓存目录 |

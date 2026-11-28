@@ -119,13 +119,41 @@ test('rpc state/save 供设置页读写，并对非法参数给出可读错误',
   }
 })
 
-test('损坏的 agents.json 不阻断启动，按空列表处理', async () => {
+test('没有用户文件时载入仓库内置默认智能体', async () => {
+  const { kernel } = await makeKernel()
+
+  try {
+    const ids = serviceOf(kernel).list().map((agent) => agent.id)
+    assert.ok(ids.includes('enterprise-search'), '应包含内置的企业查询智能体')
+    assert.ok(ids.length >= 7, '内置默认应提供整套预置智能体')
+  } finally {
+    await kernel.dispose()
+  }
+})
+
+test('用户文件优先于内置默认：保存后不再回落到默认', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'sigma-agents-'))
+  await writeFile(join(home, 'agents.json'), JSON.stringify({
+    version: 1,
+    agents: [{ id: 'mine' }],
+  }), 'utf8')
+  const { kernel } = await makeKernel(home)
+
+  try {
+    assert.deepEqual(serviceOf(kernel).list().map((agent) => agent.id), ['mine'])
+  } finally {
+    await kernel.dispose()
+  }
+})
+
+test('损坏的 agents.json 不阻断启动，回落到内置默认', async () => {
   const home = await mkdtemp(join(tmpdir(), 'sigma-agents-'))
   await writeFile(join(home, 'agents.json'), '{ not json', 'utf8')
   const { kernel } = await makeKernel(home)
 
   try {
-    assert.deepEqual(serviceOf(kernel).list(), [])
+    const ids = serviceOf(kernel).list().map((agent) => agent.id)
+    assert.ok(ids.includes('enterprise-search'), '坏文件应回落到内置默认而不是空列表')
   } finally {
     await kernel.dispose()
   }
