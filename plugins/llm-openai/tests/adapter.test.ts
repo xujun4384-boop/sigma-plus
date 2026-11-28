@@ -5,6 +5,7 @@ import test from 'node:test'
 import {
   CredentialStore,
   LlmError,
+  endpointUrl,
   type LlmMessage,
   type LlmStreamChunk,
 } from '@sigma-plus/core'
@@ -229,4 +230,26 @@ test('模型级 reasoningParams 原样并入请求体（预设目录靠它表达
   // 模型级的上限字段名覆盖了路由默认值。
   assert.equal(bodies[0]?.max_completion_tokens, 131072)
   assert.equal(bodies[0]?.max_tokens, undefined)
+})
+
+test('粘贴带进来的首尾空白会被清理，不会拼出含空格的 URL', () => {
+  const route = makeRoute({
+    providerId: '  htomato \n',
+    baseUrl: ' https://www.htomato.com \r\n',
+    models: [{ id: ' gpt-5 ', name: ' GPT-5 ' }],
+    defaultModel: ' gpt-5 ',
+  })
+  assert.equal(route.providerId, 'htomato')
+  assert.equal(route.baseUrl, 'https://www.htomato.com')
+  assert.equal(route.models[0]?.id, 'gpt-5')
+  assert.equal(route.models[0]?.name, 'GPT-5')
+  assert.equal(route.defaultModel, 'gpt-5')
+  assert.equal(endpointUrl(route.baseUrl, '/chat/completions'), 'https://www.htomato.com/v1/chat/completions')
+})
+
+test('接口基址非法时给出可读错误，而不是 Failed to parse URL', () => {
+  assert.throws(
+    () => endpointUrl('https://www.hto mato.com', '/chat/completions'),
+    /接口基址不合法/u,
+  )
 })

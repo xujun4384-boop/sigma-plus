@@ -224,33 +224,45 @@ export function resolveRoutes(
       skip('条目不是对象')
       continue
     }
-    if (!route.providerId) {
+    // 配置来自界面输入，粘贴时常带首尾空白。统一在这里归一化：
+    // 否则 baseUrl 里的空格会拼出非法 URL，模型 ID 也会因为多一个空格而 404。
+    const providerId = typeof route.providerId === 'string' ? route.providerId.trim() : ''
+    const baseUrl = typeof route.baseUrl === 'string' ? route.baseUrl.trim() : ''
+    const defaultModel = typeof route.defaultModel === 'string' ? route.defaultModel.trim() : ''
+    if (!providerId) {
       skip('缺少路由 ID')
       continue
     }
-    if (seen.has(route.providerId)) {
+    if (seen.has(providerId)) {
       skip('路由 ID 重复')
       continue
     }
-    if (!route.baseUrl) {
+    if (!baseUrl) {
       skip('缺少接口基址')
       continue
     }
     const models = Array.isArray(route.models)
-      ? route.models.filter((model) => model && typeof model.id === 'string' && model.id.trim() !== '')
+      ? route.models
+        .filter((model) => model && typeof model.id === 'string' && model.id.trim() !== '')
+        .map((model) => ({ ...model, id: model.id.trim(), ...(model.name ? { name: model.name.trim() } : {}) }))
       : []
     if (models.length === 0) {
       skip('没有填模型 ID')
       continue
     }
-    if (route.defaultModel && !models.some((model) => model.id === route.defaultModel)) {
-      skip(`默认模型 ${route.defaultModel} 不在模型列表里`)
+    if (defaultModel && !models.some((model) => model.id === defaultModel)) {
+      skip(`默认模型 ${defaultModel} 不在模型列表里`)
       continue
     }
 
-    seen.add(route.providerId)
+    seen.add(providerId)
     resolved.push({
       ...route,
+      providerId,
+      baseUrl,
+      ...(defaultModel ? { defaultModel } : {}),
+      ...(route.apiKeyEnv ? { apiKeyEnv: route.apiKeyEnv.trim() } : {}),
+      ...(route.apiKeyKey ? { apiKeyKey: route.apiKeyKey.trim() } : {}),
       models,
       defaultContextWindow: route.defaultContextWindow ?? 128000,
       defaultMaxOutputTokens: route.defaultMaxOutputTokens ?? 4096,

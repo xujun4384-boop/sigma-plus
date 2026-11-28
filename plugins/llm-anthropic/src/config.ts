@@ -189,32 +189,47 @@ export function resolveRoutes(
       skip('条目不是对象')
       continue
     }
-    if (!route.providerId) {
+    // 与 OpenAI 兼容路由一致：粘贴带进来的首尾空白在这里统一清掉。
+    const providerId = typeof route.providerId === 'string' ? route.providerId.trim() : ''
+    const baseUrl = typeof route.baseUrl === 'string' && route.baseUrl.trim() !== ''
+      ? route.baseUrl.trim()
+      : 'https://api.anthropic.com/v1'
+    const apiVersion = typeof route.apiVersion === 'string' && route.apiVersion.trim() !== ''
+      ? route.apiVersion.trim()
+      : '2023-06-01'
+    const defaultModel = typeof route.defaultModel === 'string' ? route.defaultModel.trim() : ''
+    if (!providerId) {
       skip('缺少路由 ID')
       continue
     }
-    if (seen.has(route.providerId)) {
+    if (seen.has(providerId)) {
       skip('路由 ID 重复')
       continue
     }
     const models = Array.isArray(route.models)
-      ? route.models.filter((model) => model && typeof model.id === 'string' && model.id.trim() !== '')
+      ? route.models
+        .filter((model) => model && typeof model.id === 'string' && model.id.trim() !== '')
+        .map((model) => ({ ...model, id: model.id.trim(), ...(model.name ? { name: model.name.trim() } : {}) }))
       : []
     if (models.length === 0) {
       skip('没有填模型 ID')
       continue
     }
-    if (route.defaultModel && !models.some((model) => model.id === route.defaultModel)) {
-      skip(`默认模型 ${route.defaultModel} 不在模型列表里`)
+    if (defaultModel && !models.some((model) => model.id === defaultModel)) {
+      skip(`默认模型 ${defaultModel} 不在模型列表里`)
       continue
     }
 
-    seen.add(route.providerId)
+    seen.add(providerId)
     resolved.push({
       ...route,
+      providerId,
       models,
-      baseUrl: route.baseUrl ?? 'https://api.anthropic.com/v1',
-      apiVersion: route.apiVersion ?? '2023-06-01',
+      baseUrl,
+      apiVersion,
+      ...(defaultModel ? { defaultModel } : {}),
+      ...(route.apiKeyEnv ? { apiKeyEnv: route.apiKeyEnv.trim() } : {}),
+      ...(route.apiKeyKey ? { apiKeyKey: route.apiKeyKey.trim() } : {}),
       defaultContextWindow: route.defaultContextWindow ?? 200000,
       defaultMaxOutputTokens: route.defaultMaxOutputTokens ?? 8192,
     })

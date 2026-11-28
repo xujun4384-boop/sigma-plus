@@ -159,8 +159,17 @@ export function transportFailure(error: unknown, provider: string): LlmFailure {
 /**
  * 拼请求地址：基址已带版本段（/v1、/api/v3、/compatible-mode/v1…）就直接接路径，
  * 否则补一个 /v1。各家的基址写法不统一，缺了这一段就是 404。
+ *
+ * 配置来自界面输入，粘贴时常带首尾空格或换行；不清理会让 URL 里夹空格，
+ * 表现为难以定位的 “Failed to parse URL”。
  */
 export function endpointUrl(baseUrl: string, path: string): string {
-  const base = baseUrl.replace(/\/+$/u, '')
-  return /\/v\d+$/u.test(base) ? `${base}${path}` : `${base}/v1${path}`
+  const base = baseUrl.trim().replace(/\/+$/u, '')
+  const url = /\/v\d+$/u.test(base) ? `${base}${path}` : `${base}/v1${path}`
+  try {
+    new URL(url)
+  } catch {
+    throw new Error(`接口基址不合法：${baseUrl.trim() || '(空)'}；请检查是否包含空格、换行，或缺少 https://`)
+  }
+  return url
 }
