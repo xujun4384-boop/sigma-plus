@@ -42,6 +42,10 @@ const STYLE = `
 .sa-meta { flex: none; font-variant-numeric: tabular-nums; }
 .sa-chevron { flex: none; transition: transform .15s ease; }
 .sa-batch-details[open] .sa-chevron { transform: rotate(90deg); }
+.sa-batch[data-preset="true"] > .sa-batch-details > .sa-head .sa-title { color: var(--brand-text); }
+.sa-batch[data-preset="true"] > .sa-batch-details > .sa-body > .sa-task {
+  border-left: 2px solid color-mix(in srgb, var(--brand) 55%, transparent);
+}
 .sa-body { display: flex; flex-direction: column; gap: 6px; padding: 2px 0 4px; }
 .sa-task {
   border: 1px solid var(--border);
@@ -72,6 +76,19 @@ const STYLE = `
 .sa-task.is-error .sa-task-dot { background: #e8463a; }
 @keyframes sa-pulse { 0%, 100% { opacity: .35 } 50% { opacity: 1 } }
 .sa-task-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-agent-chip {
+  flex: none;
+  max-width: 130px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand) 16%, transparent);
+  color: var(--brand-text);
+  font-size: 11px;
+  line-height: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sa-task-state { flex: none; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .sa-task-steps {
   display: flex;
@@ -156,6 +173,8 @@ interface StreamEnvelope {
 interface BatchTaskRef {
   index?: number
   label?: string
+  /** 使用的预置智能体 id；未指定时为普通子代理。 */
+  agent?: string
 }
 
 interface BatchStartData {
@@ -171,6 +190,7 @@ interface TaskStartData {
   label?: string
   sessionId?: string
   depth?: number
+  agent?: string
 }
 
 interface TaskEventData {
@@ -220,6 +240,8 @@ interface TaskView {
   index: number
   label: string
   sessionId: string
+  /** 使用的预置智能体 id；undefined 表示普通子代理。 */
+  agent?: string
   root: HTMLElement
   state: HTMLElement
   steps: HTMLElement
@@ -236,9 +258,13 @@ interface BatchView {
   callId: string
   root: HTMLElement
   taskList: HTMLElement
+  title: HTMLElement
+  icon: HTMLElement
   meta: HTMLElement
   depth: number
   tasks: Map<number, TaskView>
+  /** 本批次出现过的预置智能体 id。 */
+  agents: Set<string>
   total: number
   settled: number
   live: boolean
@@ -247,6 +273,10 @@ interface BatchView {
 const SWAP_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
   + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
   + '<path d="M7 7h11l-3-3M17 17H6l3 3"/></svg>'
+/** 预置智能体用星形区分：它是一套固定身份，而不是临时拆分出来的子任务。 */
+const AGENT_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+  + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  + '<path d="M12 3l2.4 5.4 5.9.6-4.5 3.9 1.4 5.7L12 15.7 6.8 18.6l1.4-5.7L3.7 9l5.9-.6z"/></svg>'
 const CHEVRON = '<svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">'
   + '<path d="M3 2L7 5L3 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"'
   + ' stroke-linejoin="round"/></svg>'
@@ -293,6 +323,67 @@ const plugin: UiPluginDefinition = {
 
       const rows = new Map<string, ToolRowView>()
       const batches = new Map<string, BatchView>()
+      let disposed = false
+
+      /** 预置智能体 id → 显示名；读不到配置时退回 id 本身。 */
+      const agentNames = new Map<string, string>()
+      /** 已经渲染出来的智能体标签，名称异步到达后就地更新，不重绘整段。 */
+      const agentChips = new Map<string, HTMLElement[]>()
+      const labelOf = (id: string): string => agentNames.get(id) ?? id
+
+      const trackChip = (id: string, chip: HTMLElement): void => {
+        const list = agentChips.get(id)
+        if (list) list.push(chip)
+        else agentChips.set(id, [chip])
+      }
+
+      /**
+       * 批次身份：整批只有一个智能体时，头部直接写它的名字；
+       * 混用多个时保留「子代理」标题，让每个任务卡上的标签说话。
+       */
+      const syncBatchIdentity = (view: BatchView): void => {
+        const ids = [...view.agents]
+        if (ids.length === 0) return
+        view.root.dataset.preset = 'true'
+        view.icon.innerHTML = AGENT_ICON
+        if (ids.length === 1) {
+          view.title.textContent = `智能体 · ${labelOf(ids[0] as string)}`
+        } else {
+          view.root.dataset.preset = 'multi'
+          view.title.textContent = `子代理 · ${ids.length} 种智能体`
+        }
+      }
+
+      const loadAgentNames = async (): Promise<void> => {
+        if (!context.bridge?.invokePlugin) return
+        let state: unknown
+        try {
+          state = await context.bridge.invokePlugin('agent-presets', 'state')
+        } catch {
+          // 没装或禁用智能体插件时保持 id 显示，不影响子代理过程展示。
+          return
+        }
+        if (disposed) return
+        const list = (state as { agents?: unknown } | undefined)?.agents
+        if (!Array.isArray(list)) return
+        for (const item of list) {
+          if (typeof item !== 'object' || item === null) continue
+          const record = item as { id?: unknown; name?: unknown }
+          if (typeof record.id !== 'string' || !record.id) continue
+          agentNames.set(
+            record.id,
+            typeof record.name === 'string' && record.name.trim() ? record.name.trim() : record.id,
+          )
+        }
+        for (const [id, chips] of agentChips) {
+          for (const chip of chips) {
+            chip.textContent = labelOf(id)
+            chip.title = id
+          }
+        }
+        for (const view of batches.values()) syncBatchIdentity(view)
+      }
+      void loadAgentNames()
 
       const ensureOpen = (row: ToolRowView | undefined): void => {
         if (!row) return
@@ -332,9 +423,12 @@ const plugin: UiPluginDefinition = {
           callId,
           root,
           taskList: body,
+          title,
+          icon,
           meta,
           depth,
           tasks: new Map(),
+          agents: new Set(),
           total: 0,
           settled: 0,
           live: false,
@@ -350,10 +444,17 @@ const plugin: UiPluginDefinition = {
           : `${view.settled}/${view.total} 完成`
       }
 
-      const createTask = (view: BatchView, index: number, label: string, sessionId: string): TaskView => {
+      const createTask = (
+        view: BatchView,
+        index: number,
+        label: string,
+        sessionId: string,
+        agent?: string,
+      ): TaskView => {
         const existing = view.tasks.get(index)
         if (existing) {
           if (!existing.sessionId && sessionId) existing.sessionId = sessionId
+          if (!existing.agent && agent) existing.agent = agent
           return existing
         }
         const root = el('div', 'sa-task is-running')
@@ -363,7 +464,17 @@ const plugin: UiPluginDefinition = {
         labelEl.textContent = label
         const state = el('span', 'sa-task-state')
         state.textContent = '运行中'
-        head.append(dot, labelEl, state)
+        head.append(dot)
+        if (agent) {
+          const chip = el('span', 'sa-agent-chip')
+          chip.textContent = labelOf(agent)
+          chip.title = agent
+          trackChip(agent, chip)
+          view.agents.add(agent)
+          head.append(chip)
+          syncBatchIdentity(view)
+        }
+        head.append(labelEl, state)
         const steps = el('div', 'sa-task-steps')
         root.append(head, steps)
         view.taskList.append(root)
@@ -371,6 +482,7 @@ const plugin: UiPluginDefinition = {
           index,
           label,
           sessionId,
+          ...(agent ? { agent } : {}),
           root,
           state,
           steps,
@@ -548,11 +660,19 @@ const plugin: UiPluginDefinition = {
         const reads: Array<Promise<void>> = []
         batch.forEach((item, position) => {
           if (typeof item !== 'object' || item === null) return
-          const entry = item as { index?: unknown; label?: unknown; sessionId?: unknown; ok?: unknown; stopReason?: unknown }
+          const entry = item as {
+            index?: unknown
+            label?: unknown
+            sessionId?: unknown
+            agent?: unknown
+            ok?: unknown
+            stopReason?: unknown
+          }
           const index = typeof entry.index === 'number' ? entry.index : position
           const label = typeof entry.label === 'string' ? entry.label : `任务 ${index + 1}`
           const sessionId = typeof entry.sessionId === 'string' ? entry.sessionId : ''
-          const task = createTask(view, index, label, sessionId)
+          const agent = typeof entry.agent === 'string' && entry.agent ? entry.agent : undefined
+          const task = createTask(view, index, label, sessionId, agent)
           const ok = entry.ok !== false
           settleTask(task, ok, ok ? '已完成' : `失败${typeof entry.stopReason === 'string' ? `（${entry.stopReason}）` : ''}`)
           if (!sessionId || !context.bridge?.readSession) return
@@ -598,7 +718,13 @@ const plugin: UiPluginDefinition = {
           view.total = start.tasks?.length ?? 0
           let index = 0
           for (const task of start.tasks ?? []) {
-            createTask(view, typeof task.index === 'number' ? task.index : index, task.label ?? `任务 ${index + 1}`, '')
+            createTask(
+              view,
+              typeof task.index === 'number' ? task.index : index,
+              task.label ?? `任务 ${index + 1}`,
+              '',
+              typeof task.agent === 'string' && task.agent ? task.agent : undefined,
+            )
             index += 1
           }
           updateMeta(view)
@@ -610,7 +736,13 @@ const plugin: UiPluginDefinition = {
           const view = batches.get(callId)
           if (!view) return
           const index = typeof start.index === 'number' ? start.index : 0
-          const task = createTask(view, index, start.label ?? `任务 ${index + 1}`, start.sessionId ?? '')
+          const task = createTask(
+            view,
+            index,
+            start.label ?? `任务 ${index + 1}`,
+            start.sessionId ?? '',
+            typeof start.agent === 'string' && start.agent ? start.agent : undefined,
+          )
           if (start.sessionId) task.sessionId = start.sessionId
           return
         }
@@ -686,12 +818,15 @@ const plugin: UiPluginDefinition = {
       })
 
       return () => {
+        disposed = true
         offRow()
         offResult()
         offStream()
         removeStyle()
         rows.clear()
         batches.clear()
+        agentChips.clear()
+        agentNames.clear()
         mount.classList.remove('sa-chrome')
         mount.replaceChildren()
       }

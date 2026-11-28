@@ -95,6 +95,10 @@
       "path": "plugins/context-compaction"
     },
     {
+      "id": "agent-presets",
+      "path": "plugins/agent-presets"
+    },
+    {
       "id": "tool-subagent",
       "path": "plugins/tool-subagent"
     },

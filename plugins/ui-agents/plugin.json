@@ -1,0 +1,13 @@
+{
+  "id": "ui-agents",
+  "name": "智能体设置",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "设置页「智能体」：增删改预置智能体的身份、工具边界与模型",
+  "entry": "./src/index.ts",
+  "permissions": [
+    "rpc:agent-presets:state",
+    "rpc:agent-presets:save"
+  ]
+}

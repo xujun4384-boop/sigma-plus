@@ -1,0 +1,11 @@
+{
+  "id": "agent-presets",
+  "name": "智能体",
+  "version": "0.1.0",
+  "kind": "agent",
+  "runtime": "node",
+  "description": "预置智能体：自定义身份、工具边界与模型的持久化，他人通过 agent-presets 服务读取",
+  "entry": "./src/index.ts",
+  "inject": ["rpc", "paths"],
+  "permissions": ["rpc:agent-presets:*"]
+}

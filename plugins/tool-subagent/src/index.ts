@@ -3,7 +3,10 @@ import {
   failure,
   success,
   type Agent,
+  type AgentPreset,
+  type AgentPresetService,
   type Context,
+  type Disposable,
   type JsonSchema,
   type LlmMessage,
   type LoopHooks,
@@ -112,12 +115,13 @@ export const Config: JsonSchema = {
   },
 }
 
-export const inject = ['tools', 'agent', 'loop-hooks', 'prompt']
+export const inject = ['tools', 'agent', 'loop-hooks', 'prompt', 'agent-presets']
 
 interface TaskInput {
   prompt?: unknown
   label?: unknown
   cwd?: unknown
+  agent?: unknown
   tools?: unknown
   provider?: unknown
   model?: unknown
@@ -135,6 +139,7 @@ interface TaskSpec {
   prompt: string
   label: string
   cwd?: string
+  agent?: string
   tools?: string[]
   provider?: string
   model?: string
@@ -147,6 +152,8 @@ interface TaskOutcome {
   index: number
   label: string
   sessionId: string
+  /** 实际使用的预置智能体 id；未选预设时省略。 */
+  agent?: string
   ok: boolean
   stopReason: string
   text: string
@@ -158,6 +165,7 @@ interface TaskRuntime {
   index: number
   label: string
   sessionId: string
+  agent?: string
   controller: AbortController
   promise: Promise<TaskOutcome>
 }
@@ -184,6 +192,7 @@ export function apply(ctx: Context, config: SubagentConfig): void {
   const timeoutMs = config.timeoutMs ?? 0
   const maxResultChars = config.maxResultChars ?? 6000
   const defaultTools = config.tools
+  const presets = ctx.require<AgentPresetService>('agent-presets')
 
   /** parentSessionId → 仍在后台跑的 async 子任务。 */
   const pending = new Map<string, Set<TaskRuntime>>()
@@ -205,12 +214,28 @@ export function apply(ctx: Context, config: SubagentConfig): void {
     waiters.shift()?.()
   }
 
-  ctx.effect(() => prompt.section({
-    id: 'subagent',
-    title: '子代理',
-    order: 30,
-    content: config.guidance?.trim() || DEFAULT_GUIDANCE,
-  }))
+  // 委派指引里的智能体清单随数据变化：设置页保存后不需要重启插件。
+  const guidanceBase = config.guidance?.trim() || DEFAULT_GUIDANCE
+  let guidanceSection: Disposable | undefined
+  const refreshGuidance = (): void => {
+    guidanceSection?.dispose()
+    const catalog = renderAgentCatalog(presets.list())
+    guidanceSection = prompt.section({
+      id: 'subagent',
+      title: '子代理',
+      order: 30,
+      content: catalog ? `${guidanceBase}\n\n${catalog}` : guidanceBase,
+    })
+  }
+  refreshGuidance()
+  ctx.effect(() => {
+    const subscription = presets.onChange(refreshGuidance)
+    return () => {
+      subscription.dispose()
+      guidanceSection?.dispose()
+      guidanceSection = undefined
+    }
+  })
 
   const startTask = (
     spec: TaskSpec,
@@ -218,13 +243,23 @@ export function apply(ctx: Context, config: SubagentConfig): void {
     exec: ToolExecutionContext,
     depth: number,
     inherit: { provider?: string; model?: string; reasoning?: string },
-    system?: string,
+    system: string | undefined,
+    preset: AgentPreset | undefined,
   ): TaskRuntime => {
     const sessionId = randomUUID()
     const controller = new AbortController()
     const onParentAbort = (): void => controller.abort()
     if (exec.signal.aborted) controller.abort()
     else exec.signal.addEventListener('abort', onParentAbort, { once: true })
+
+    // 预设是固定边界：它给的值优先，任务级只补预设没给的字段。
+    const agentId = preset?.id
+    const effectiveSystem = preset?.system ?? system
+    const effectiveTools = preset?.tools && preset.tools.length > 0 ? preset.tools : spec.tools
+    const effectiveProvider = preset?.provider ?? spec.provider ?? inherit.provider
+    const effectiveModel = preset?.model ?? spec.model ?? inherit.model
+    const effectiveReasoning = preset?.reasoning ?? spec.reasoning ?? inherit.reasoning
+    const effectiveMaxIterations = preset?.maxIterations ?? spec.maxIterations
 
     let started = false
     const markStarted = (): void => {
@@ -236,6 +271,7 @@ export function apply(ctx: Context, config: SubagentConfig): void {
         label: spec.label,
         sessionId,
         depth,
+        ...(agentId ? { agent: agentId } : {}),
       })
     }
 
@@ -251,22 +287,19 @@ export function apply(ctx: Context, config: SubagentConfig): void {
           prompt: [DELEGATED_RESULT_GUIDANCE, spec.prompt].join('\n\n'),
           cwd: spec.cwd ?? exec.cwd,
           signal: controller.signal,
-          maxIterations: spec.maxIterations,
+          maxIterations: effectiveMaxIterations,
           delegated: true,
           parentSessionId: exec.sessionId,
           newSessionId: sessionId,
           depth,
           // 子代理不允许再派发子代理：排除自己，避免无限委派。
           excludeTools: ['subagent'],
-          ...(spec.tools && spec.tools.length > 0 ? { includeTools: spec.tools } : {}),
-          ...(spec.provider ?? inherit.provider
-            ? { provider: spec.provider ?? inherit.provider }
-            : {}),
-          ...(spec.model ?? inherit.model ? { model: spec.model ?? inherit.model } : {}),
-          ...(spec.reasoning ?? inherit.reasoning
-            ? { reasoning: spec.reasoning ?? inherit.reasoning }
-            : {}),
-          ...(system !== undefined ? { system } : {}),
+          ...(effectiveTools && effectiveTools.length > 0 ? { includeTools: effectiveTools } : {}),
+          ...(effectiveProvider ? { provider: effectiveProvider } : {}),
+          ...(effectiveModel ? { model: effectiveModel } : {}),
+          ...(effectiveReasoning ? { reasoning: effectiveReasoning } : {}),
+          ...(agentId ? { agentPreset: agentId } : {}),
+          ...(effectiveSystem !== undefined ? { system: effectiveSystem } : {}),
           onEvent: (event) => {
             markStarted()
             exec.stream?.('subagent/event', {
@@ -291,6 +324,7 @@ export function apply(ctx: Context, config: SubagentConfig): void {
           index,
           label: spec.label,
           sessionId,
+          ...(agentId ? { agent: agentId } : {}),
           ok,
           stopReason: result.stopReason,
           text: result.text,
@@ -312,6 +346,7 @@ export function apply(ctx: Context, config: SubagentConfig): void {
           index,
           label: spec.label,
           sessionId,
+          ...(agentId ? { agent: agentId } : {}),
           ok: false,
           stopReason: controller.signal.aborted ? 'aborted' : 'error',
           text: '',
@@ -333,7 +368,7 @@ export function apply(ctx: Context, config: SubagentConfig): void {
       }
     })()
 
-    return { index, label: spec.label, sessionId, controller, promise }
+    return { index, label: spec.label, sessionId, ...(agentId ? { agent: agentId } : {}), controller, promise }
   }
 
   const formatOutcomes = (outcomes: readonly TaskOutcome[]): string => {
@@ -341,8 +376,9 @@ export function apply(ctx: Context, config: SubagentConfig): void {
     const lines = [`子任务结果：${okCount}/${outcomes.length} 成功`]
     for (const outcome of outcomes) {
       const status = outcome.ok ? '完成' : `失败（${outcome.stopReason}）`
+      const agent = outcome.agent ? `（${outcome.agent}）` : ''
       lines.push('')
-      lines.push(`[${outcome.index + 1}] ${outcome.label} — ${status}`)
+      lines.push(`[${outcome.index + 1}] ${outcome.label}${agent} — ${status}`)
       if (outcome.ok) {
         lines.push(clipText(outcome.text || '（没有文本输出）', maxResultChars))
       } else {
@@ -356,7 +392,8 @@ export function apply(ctx: Context, config: SubagentConfig): void {
     name: 'subagent',
     description: '把自包含、聚焦且能独立推进的任务交给子代理并行执行，并返回最终结果。'
       + '子代理有独立上下文，适合一条范围明确的调研线索或一组独立文件的检查、修改；不要让它重新探索或扩大原始目标。'
-      + '单个问题或需要逐步判断的任务直接处理；确有多条互不依赖的线索时在同一次调用中派发。'
+      + '单个问题或需要逐步判断的任务直接处理；但任务正好属于某个预置智能体的职责时，优先交给它（在任务的 agent 字段填它的 id），'
+      + '不要在主代理里用同类工具重复做。确有多条互不依赖的线索时在同一次调用中派发。'
       + '每条 prompt 必须写清目标、范围和排除项、必要证据或文件、交付形式及停止条件。'
       + '证据足够、交付完成或继续尝试不会改变结论时结束；遇到阻碍时报告已确认结果、关键尝试和剩余缺口。'
       + (mode === 'async' ? '当前为后台模式：启动后父级会继续执行，收尾时统一等待结果。' : ''),
@@ -375,6 +412,10 @@ export function apply(ctx: Context, config: SubagentConfig): void {
             },
             label: { type: 'string', description: '界面显示的短标签；省略自动编号' },
             cwd: { type: 'string', description: '子任务工作目录；省略沿用当前目录' },
+            agent: {
+              type: 'string',
+              description: '使用哪个预置智能体；省略用插件默认值。指定后该智能体的身份、工具与模型优先',
+            },
             tools: {
               type: 'array',
               description: '子任务可用工具白名单；省略用插件默认值',
@@ -408,6 +449,37 @@ export function apply(ctx: Context, config: SubagentConfig): void {
         return failure(`委派深度已达上限 ${maxDepth}，请直接完成当前任务`)
       }
 
+      // 预置智能体：任务里写的 agent 优先，否则落到数据里的默认项。
+      const presetList = presets.list()
+      const defaultId = presets.defaultId()
+      const defaultPreset = defaultId === undefined ? undefined : presets.get(defaultId)
+      const unknown = [...new Set(specs
+        .map((spec) => spec.agent)
+        .filter((id): id is string => id !== undefined && presets.get(id) === undefined))]
+      if (unknown.length > 0) {
+        const available = presetList.length > 0
+          ? presetList.map((preset) => preset.id).join(', ')
+          : '（当前没有配置预置智能体）'
+        return failure(`未知的预置智能体：${unknown.join(', ')}；可用：${available}`)
+      }
+      const resolved = specs.map((spec, index) => ({
+        index,
+        spec,
+        preset: spec.agent !== undefined ? presets.get(spec.agent) : defaultPreset,
+      }))
+
+      // 预设里的工具名写错时不影响执行，但边界会静默变窄，所以在日志里点名。
+      const knownTools = new Set(tools.list().map((tool) => tool.name))
+      const warned = new Set<string>()
+      for (const { preset } of resolved) {
+        if (!preset?.tools || warned.has(preset.id)) continue
+        warned.add(preset.id)
+        const missing = preset.tools.filter((name) => !knownTools.has(name))
+        if (missing.length > 0) {
+          exec.logger.warn(`预置智能体 ${preset.id} 引用了未注册的工具：${missing.join(', ')}`)
+        }
+      }
+
       const system = typeof args.system === 'string'
         ? args.system.trim()
         : config.system
@@ -415,7 +487,11 @@ export function apply(ctx: Context, config: SubagentConfig): void {
         callId: exec.callId,
         depth,
         mode,
-        tasks: specs.map((spec, index) => ({ index, label: spec.label })),
+        tasks: resolved.map(({ index, spec, preset }) => ({
+          index,
+          label: spec.label,
+          ...(preset ? { agent: preset.id } : {}),
+        })),
       })
 
       const inherit = {
@@ -423,7 +499,9 @@ export function apply(ctx: Context, config: SubagentConfig): void {
         ...(exec.model ? { model: exec.model } : {}),
         ...(exec.reasoning ? { reasoning: exec.reasoning } : {}),
       }
-      const runtimes = specs.map((spec, index) => startTask(spec, index, exec, depth, inherit, system))
+      const runtimes = resolved.map(({ index, spec, preset }) => (
+        startTask(spec, index, exec, depth, inherit, system, preset)
+      ))
 
       if (mode === 'async') {
         let set = pending.get(exec.sessionId)
@@ -446,6 +524,7 @@ export function apply(ctx: Context, config: SubagentConfig): void {
               index,
               label: runtime.label,
               sessionId: runtime.sessionId,
+              ...(runtime.agent ? { agent: runtime.agent } : {}),
               status: 'running',
             })),
           },
@@ -463,6 +542,7 @@ export function apply(ctx: Context, config: SubagentConfig): void {
           index: outcome.index,
           label: outcome.label,
           sessionId: outcome.sessionId,
+          ...(outcome.agent ? { agent: outcome.agent } : {}),
           ok: outcome.ok,
           stopReason: outcome.stopReason,
           ...(outcome.usage ? { usage: outcome.usage } : {}),
@@ -566,10 +646,12 @@ function normalizeTask(
     ? item.label.trim()
     : `任务 ${index + 1}`
   const tools = stringList(item.tools) ?? defaults.tools
+  const agent = trimmed(item.agent)
   return {
     prompt,
     label,
     cwd: typeof item.cwd === 'string' && item.cwd.trim() ? item.cwd.trim() : defaults.cwd,
+    ...(agent ? { agent } : {}),
     ...(tools && tools.length > 0 ? { tools } : {}),
     ...(typeof item.provider === 'string' && item.provider ? { provider: item.provider } : {}),
     ...(typeof item.model === 'string' && item.model ? { model: item.model } : {}),
@@ -579,9 +661,36 @@ function normalizeTask(
   }
 }
 
+/** 把预置智能体清单写进委派指引，让模型知道有哪些固定身份可选。 */
+function renderAgentCatalog(agents: readonly AgentPreset[]): string {
+  if (agents.length === 0) return ''
+  const lines = [
+    '可用的预置智能体（每套是固定的身份与工具边界；任务属于其中某个的职责时，优先把整段工作交给它）：',
+  ]
+  for (const agent of agents) {
+    const name = agent.name && agent.name !== agent.id ? `（${agent.name}）` : ''
+    const description = agent.description ? `：${agent.description}` : ''
+    const tools = agent.tools && agent.tools.length > 0 ? `（可用工具: ${agent.tools.join(', ')}）` : ''
+    lines.push(`- ${agent.id}${name}${description}${tools}`)
+  }
+  lines.push(
+    '选择规则：任务职责与某个智能体匹配时，直接调用 subagent 并在任务的 agent 字段填它的 id，'
+      + '同时写清目标、范围、证据要求和停止条件；即使任务只有一个问题，也优先委派，主代理只负责整合结果。'
+      + '任务与所有智能体都不匹配时 agent 留空，由主代理直接处理；不要在 prompt 里临时扮演某个智能体。',
+  )
+  return lines.join('\n')
+}
+
 function stringList(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined
-  return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => item !== '')
+}
+
+function trimmed(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 }
 
 function positiveInt(value: unknown): number | undefined {

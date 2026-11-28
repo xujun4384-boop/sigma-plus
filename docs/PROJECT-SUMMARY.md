@@ -71,6 +71,7 @@ Sigma_Plus/
   ⇒ 判断某个插件「有没有加载」不能只看 profile，必须同时看 `<home>/plugins`。
 - **核心服务**：`tools`、`session`、`credentials`、`events`、`runtimes`、`llm`（路由）、`rpc`、`approval`、`questions`、`guards`、`paths`、`configs`、`prompt`；`skills` 由技能发现插件提供，`workspace` 由 workspace 插件提供，`agent` 由 loop 插件提供，`voice-input` 由语音插件提供。受限插件要显式声明 `service:<name>` 才能取用敏感服务（tools / credentials / session / runtimes）。
 - **会话**：JSONL 追加（`SessionStore`），事件 `message/turn-start/turn-end/tool-*/error`。不变式：**模型可见 ⟺ 已记录**；流式增量只走 `onDelta` 给 UI、不入日志。
+- **子代理与预置智能体**：`tool-subagent` 把自包含任务交给新的 agent 会话执行。预置智能体由独立插件 `agent-presets` 持有，数据落在 `<home>/agents.json`（原子写、坏条目跳过），通过 `agent-presets` 服务对外提供 `list/get/defaultId/save/onChange`；设置页「智能体」是唯一编辑入口，增删改后服务通知订阅者，子代理的委派指引即时刷新，无需重启。每个智能体是一套 `id / name / description / system / tools / provider / model / reasoning / maxIterations`，是硬边界：工具白名单进 `includeTools`、模型覆盖直接进请求，不靠提示词约束；未知 id 直接失败并列出可选值，预设里写错工具名只告警。任务没指定 `agent` 时用默认项。实际使用的预设写入子会话 `session/meta.agentPreset`，父级结果行显示为「任务 1（reviewer）」。
 - **配置**：JSON Schema 子集（`default`、`required`、`enum`、`minItems`、`additionalProperties`、`format`/`title`/`hidden` 等 UI 提示），`validateConfig / applyDefaults / deepMerge`。
 
 ## 3. LLM 接入
@@ -101,12 +102,12 @@ Sigma_Plus/
 - **契约**（`packages/ui/src/slots.ts`）：四类贡献 —— 插槽面板 `contributions`、布局 `layouts`、设置页 `settingsPages`、UI 插件 `apps`。`UiContext` 提供 `hasContributions(slot)`、`events`、`plugins` 管理 API、`ui`（主题/布局）、`addStyle`。
 - **渲染器**：先渲染活动布局，再按 `[data-ui-slot]` 填充面板；`chrome:'none'` 直接注入；单插件异常隔离。
 - **布局插件**：栏位类名 `pane-*` 避免与插件根类名冲突；只给有面板的插槽建栏位（关掉文件树后自动铺满）；拖拽条 `bindResizer` + 宽度钳制；各布局的面板宽度写回 `ui-state.json` 的 `layoutState`，切换布局互不覆盖。
-- **聊天区**：流式增量渲染（文本 + 可折叠「思考过程」）、厂商 / 模型两级下拉（先选厂商再选该厂商下的模型；厂商只有一家时第一级自动隐藏，切厂商会回到该厂商上次选的模型）、思考档位下拉、工具调用行内展示；重启（含热重启）后自动回到上次打开的会话（`ui-state.json` 的 `lastSessionId`，点「新对话」时清空），手机端也走同一套语义；`ui-subagent` 把子代理的完整过程嵌在对应工具行里；`ui-turn-stats` 每轮结束显示耗时 / token / tok·s / 上下文占用；`ui-turn-changes` 列出本轮新增修改的文件与增删行数（点击进预览）；`ui-todo`、`ui-terminal` 在文件栏列任务清单与命令输出；`ui-voice-input` 在输入区提供语音按钮（后端由 `voice-local` 之类平台插件注册）。`ui-attachment` 提供加号菜单，通过 `chat/composer/ready.addFiles` 复用 ui-chat 的附件链路：图片发送 image parts，其它文件作为路径引用交给工具读取；系统文件选择由宿主 `selectFiles` 桥提供，插件不依赖 Electron。
+- **聊天区**：流式增量渲染（文本 + 可折叠「思考过程」）、厂商 / 模型两级下拉（先选厂商再选该厂商下的模型；厂商只有一家时第一级自动隐藏，切厂商会回到该厂商上次选的模型）、思考档位下拉、工具调用行内展示；重启（含热重启）后自动回到上次打开的会话（`ui-state.json` 的 `lastSessionId`，点「新对话」时清空），手机端也走同一套语义；`ui-subagent` 把子代理的完整过程嵌在对应工具行里（用预置智能体执行的任务会带身份标签，整批同一智能体时头部直接写它的名字，与临时拆分的普通子代理区分开）；`ui-turn-stats` 每轮结束显示耗时 / token / tok·s / 上下文占用；`ui-turn-changes` 列出本轮新增修改的文件与增删行数（点击进预览）；`ui-todo`、`ui-terminal` 在文件栏列任务清单与命令输出；`ui-voice-input` 在输入区提供语音按钮（后端由 `voice-local` 之类平台插件注册）。`ui-attachment` 提供加号菜单，通过 `chat/composer/ready.addFiles` 复用 ui-chat 的附件链路：图片发送 image parts，其它文件作为路径引用交给工具读取；系统文件选择由宿主 `selectFiles` 桥提供，插件不依赖 Electron。
 - **交互弹层**：`ui-approval`（命令需要批准时确认，无应答按拒绝）、`ui-ask-user`（单选 / 多选 / 开放输入的问答表单），分别对接内核 `approval` / `questions` 服务。
 - **左栏 / 预览**：会话列表（`ui-sessions`，点击继续）、定时任务（`ui-schedule`）、文件树 + 附加目录（`ui-file-tree` / `ui-workspace-extra`）、只读代码高亮预览（`ui-preview` + 无文件时的 `ui-preview-welcome` 动画）、改动对比（`ui-diff`）。
 - **厂商用量**：右侧栏「用量」页签（`ui-usage`）展示各服务商的余额与配额进度条：余额一行一条（带币种），配额主读数是「已用百分比」，计数与重置时间放备注行；只有百分比可读的接口不展示换算出来的「剩余 100 制计数」。数据来自 `provider-usage` 插件的配置：每条厂商声明接口地址、鉴权引用名、以及从返回 JSON 取值用的路径（如 `balance_infos[0].total_balance`、`limits[0].detail.remaining`、`remainingPercent`，数组可用 `items` + `where` 按字段筛选某一项），代码不认厂商、也没有厂商白名单；结果默认缓存 60 秒，面板 5 分钟自动刷新。
 - **应用重启**：设置页「应用」页签（`ui-restart`）提供二次确认的重启按钮，调用内核插件 `app-restart` 的 `restart` RPC；模型侧对应 `app_restart` 工具（手机端远程会话同样可用）。模型触发时会等本轮回复结束再重启，界面触发则立即重启；重启走 Electron 的 `relaunch` + 正常退出（`before-quit` 清理内核），退出被拦住时兜底强退。非 Electron 宿主返回可操作错误。
-- **设置**：左上角三横线呼出左侧抽屉（`translateX`，Esc/遮罩关闭，DOM 跨渲染复用）。页签：通用 / 模型 / 插件 / 技能 / MCP / 市场 / 项目记忆 / 远程访问 / 自定义设置页。
+- **设置**：左上角三横线呼出左侧抽屉（`translateX`，Esc/遮罩关闭，DOM 跨渲染复用）。页签：通用 / 模型 / 插件 / 智能体 / 内核工具 / 技能 / MCP / 市场 / 项目记忆 / 远程访问 / 自定义设置页。「智能体」页（`ui-agents`）增删改预置智能体：id、名称、职责与身份说明、工具白名单（从已注册工具里选）、模型与思考档位、轮次上限，以及默认智能体；保存即通过 `agent-presets` 的 RPC 整份提交。
 - **全局个人知识库**：右侧栏「知识库」面板与模型工具共用 `personal-knowledge` 插件。资料只由用户显式导入，数据落在 `<home>/personal-knowledge/`（与工作区无关），支持 Markdown、TXT、DOCX、XLSX、PDF、PPTX；导入时按内容哈希幂等，更新成功才原子替换索引。Embedding 走可配置的 OpenAI 兼容 `/embeddings` 服务，密钥只进凭据仓库；索引记录分块版本与向量指纹，模型或维度变化必须显式重建，避免混用旧向量。检索用通用 BM25＋向量余弦经 RRF 融合，不按业务关键词加权，并返回章节 / 页码 / 幻灯片等溯源。PPT 额外保存页面尺寸、元素坐标与层级、字体字号颜色、母版 / 布局 / 主题关联和图片引用；LibreOffice 可用时生成逐页 PNG，仅在明确指定页并开启 `includeImages` 时作为图片返回。项目事实仍以工作区文件和项目记忆为准；知识库不会被自动注入，也不收录聊天或扫描工作区。首日不含 OCR、重排模型、多租户权限与 PPT 1:1 复刻。
 - **模型页**：按 provider 插件自动分区（`kind=provider` 且配置含 `routes` 数组）；只显示服务摘要行（名称/id/地址/模型数 + 编辑/删除），增删改在居中的 720px 弹窗里完成。
   - 弹窗分「预设服务 / 自定义服务」：预设只选厂家下拉 + 一个 API Key（其余在折叠的高级设置里）；自定义才展开全部字段；编辑沿用同一形态。
@@ -180,6 +181,7 @@ Sigma_Plus/
 | `credentials.json` | 托管凭据（设置里填的 API Key） |
 | `sessions/*.jsonl` | 会话日志 |
 | `schedule.json` | 定时任务 |
+| `agents.json` | 预置智能体列表与默认智能体（`agent-presets` 插件持有，设置页「智能体」编辑） |
 | `market-installed.json` | 已安装的市场条目 |
 | `diff-snapshots/` | 每轮改动前的文件快照（供 `ui-diff` 比对） |
 | `models/`、`runtimes/` | 本地模型与外部 runtime 的缓存目录 |

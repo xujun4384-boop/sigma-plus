@@ -27,6 +27,7 @@
     { "id": "ui-preview", "path": "plugins/ui-preview" },
     { "id": "ui-diff", "path": "plugins/ui-diff" },
     { "id": "ui-preview-welcome", "path": "plugins/ui-preview-welcome" },
-    { "id": "ui-tools", "path": "plugins/ui-tools" }
+    { "id": "ui-tools", "path": "plugins/ui-tools" },
+    { "id": "ui-agents", "path": "plugins/ui-agents" }
   ]
 }

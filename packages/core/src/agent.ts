@@ -30,6 +30,8 @@ export interface AgentRunOptions {
   parentSessionId?: string
   /** 委派深度：顶层为 0，直接子代理为 1，依此类推。 */
   depth?: number
+  /** 由预置智能体创建时写入会话元数据，供回放与会话列表识别用了哪套设定。 */
+  agentPreset?: string
   /** 只允许这些工具（白名单）；与 excludeTools 同时给出时先白名单再排除。 */
   includeTools?: readonly string[]
   /** 禁止这些工具。 */

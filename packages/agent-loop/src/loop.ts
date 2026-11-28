@@ -132,6 +132,7 @@ export class AgentLoop implements Agent {
       ...(options.newSessionId ? { id: options.newSessionId } : {}),
       ...(options.parentSessionId ? { parentSessionId: options.parentSessionId } : {}),
       ...(options.depth === undefined ? {} : { depth: options.depth }),
+      ...(options.agentPreset ? { agentPreset: options.agentPreset } : {}),
     })
 
     const emit = async (type: string, data: unknown): Promise<void> => {

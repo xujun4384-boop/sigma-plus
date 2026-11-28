@@ -16,11 +16,20 @@ const logger = createLogger('test', { minLevel: 'error', sink: () => undefined }
 interface KernelOptions {
   turns: unknown[]
   subagent?: Record<string, unknown>
+  /** 预置智能体：写在 home 的 agents.json 里，由 agent-presets 插件加载。 */
+  agents?: { agents: Array<Record<string, unknown>>; defaultAgent?: string }
 }
 
 async function makeKernel(options: KernelOptions): Promise<Kernel> {
   const home = await mkdtemp(join(tmpdir(), 'sigma-subagent-'))
   const profilePath = join(home, 'profile.json')
+  if (options.agents) {
+    await writeFile(
+      join(home, 'agents.json'),
+      JSON.stringify({ version: 1, ...options.agents }),
+      'utf8',
+    )
+  }
   await writeFile(profilePath, JSON.stringify({
     plugins: [
       {
@@ -32,6 +41,10 @@ async function makeKernel(options: KernelOptions): Promise<Kernel> {
         id: 'agent-loop',
         path: join(process.cwd(), 'packages', 'agent-loop'),
         config: { maxIterations: 2 },
+      },
+      {
+        id: 'agent-presets',
+        path: join(process.cwd(), 'plugins', 'agent-presets'),
       },
       {
         id: 'tool-subagent',
@@ -208,6 +221,149 @@ test('async 模式下父级收尾会等待子任务结果', async () => {
     assert.ok(injected && injected.length > 0, '收尾时应注入子任务结果')
     assert.match(String(injected[0]?.content), /后台结果|后台任务/u)
     assert.deepEqual(injected[0]?.source, { kind: 'subagent-results' })
+  } finally {
+    await kernel.dispose()
+  }
+})
+
+test('预置智能体决定子任务的身份、模型与会话元数据', async () => {
+  const kernel = await makeKernel({
+    turns: [{ toolCalls: [{ name: 'subagent_cancel' }] }, { text: '审查完成' }],
+    agents: {
+      agents: [{
+        id: 'reviewer',
+        name: '代码审查',
+        description: '只做代码审查',
+        system: '你是代码审查员。',
+        tools: ['subagent_cancel'],
+        model: 'mock-2',
+      }],
+    },
+  })
+
+  try {
+    const cwd = await mkdtemp(join(tmpdir(), 'sigma-subagent-cwd-'))
+    const result = await subagentTool(kernel).execute(
+      { tasks: [{ prompt: '审查 src 的改动', agent: 'reviewer' }] },
+      execFor(cwd),
+    )
+
+    assert.equal(result.ok, true)
+    assert.match(result.content, /（reviewer）/u)
+    assert.match(result.content, /审查完成/u)
+
+    const guidance = kernel.ctx.require<{ render(): string }>('prompt').render()
+    assert.match(guidance, /可用的预置智能体/u)
+    assert.match(guidance, /reviewer（代码审查）：只做代码审查/u)
+    assert.match(guidance, /优先把整段工作交给它/u)
+    assert.match(guidance, /任务只有一个问题，也优先委派/u)
+
+    const data = result.data as { subagentBatch?: Array<{ sessionId?: string }> } | undefined
+    const sessionId = data?.subagentBatch?.[0]?.sessionId
+    assert.ok(sessionId, '应返回子会话 id')
+    const events = await kernel.sessions.read(sessionId)
+
+    const meta = events.find((event) => event.type === 'session/meta')
+    assert.equal((meta?.data as { agentPreset?: string }).agentPreset, 'reviewer')
+
+    const system = events.find((event) => (
+      event.type === 'message'
+      && (event.data as { message?: { role?: string } }).message?.role === 'system'
+    ))
+    assert.match(
+      String((system?.data as { message?: { content?: string } }).message?.content),
+      /你是代码审查员。/u,
+    )
+
+    const turnStart = events.find((event) => event.type === 'turn/start')
+    assert.equal((turnStart?.data as { model?: string }).model, 'mock-2')
+
+    const toolResult = events.find((event) => (
+      event.type === 'tool/result'
+      && (event.data as { name?: string }).name === 'subagent_cancel'
+    ))
+    assert.equal((toolResult?.data as { ok?: boolean }).ok, true)
+  } finally {
+    await kernel.dispose()
+  }
+})
+
+test('预置智能体的工具白名单限制子任务可用工具', async () => {
+  const kernel = await makeKernel({
+    turns: [{ toolCalls: [{ name: 'subagent_cancel' }] }, { text: '完成' }],
+    agents: { agents: [{ id: 'restricted', tools: ['subagent'] }] },
+  })
+
+  try {
+    const cwd = await mkdtemp(join(tmpdir(), 'sigma-subagent-cwd-'))
+    const result = await subagentTool(kernel).execute(
+      { tasks: [{ prompt: '做点什么', agent: 'restricted' }] },
+      execFor(cwd),
+    )
+
+    assert.equal(result.ok, true, '工具被拒绝不影响子任务整体收尾')
+    const data = result.data as { subagentBatch?: Array<{ sessionId?: string }> } | undefined
+    const events = await kernel.sessions.read(data?.subagentBatch?.[0]?.sessionId ?? '')
+    const toolResult = events.find((event) => (
+      event.type === 'tool/result'
+      && (event.data as { name?: string }).name === 'subagent_cancel'
+    ))
+    assert.equal((toolResult?.data as { ok?: boolean }).ok, false)
+    assert.match(String((toolResult?.data as { content?: string }).content), /白名单/u)
+  } finally {
+    await kernel.dispose()
+  }
+})
+
+test('任务没指定 agent 时使用默认智能体', async () => {
+  const kernel = await makeKernel({
+    turns: [{ text: '默认预设结果' }],
+    agents: { agents: [{ id: 'reviewer', system: '默认预设身份' }], defaultAgent: 'reviewer' },
+  })
+
+  try {
+    const cwd = await mkdtemp(join(tmpdir(), 'sigma-subagent-cwd-'))
+    const result = await subagentTool(kernel).execute(
+      { tasks: [{ prompt: '做点什么' }] },
+      execFor(cwd),
+    )
+
+    assert.equal(result.ok, true)
+    assert.match(result.content, /（reviewer）/u)
+
+    const data = result.data as { subagentBatch?: Array<{ sessionId?: string }> } | undefined
+    const events = await kernel.sessions.read(data?.subagentBatch?.[0]?.sessionId ?? '')
+    const meta = events.find((event) => event.type === 'session/meta')
+    assert.equal((meta?.data as { agentPreset?: string }).agentPreset, 'reviewer')
+    const system = events.find((event) => (
+      event.type === 'message'
+      && (event.data as { message?: { role?: string } }).message?.role === 'system'
+    ))
+    assert.match(
+      String((system?.data as { message?: { content?: string } }).message?.content),
+      /默认预设身份/u,
+    )
+  } finally {
+    await kernel.dispose()
+  }
+})
+
+test('未知的 agent 直接失败并列出可选预置', async () => {
+  const kernel = await makeKernel({
+    turns: [{ text: '不该执行' }],
+    agents: { agents: [{ id: 'reviewer' }] },
+  })
+
+  try {
+    const cwd = await mkdtemp(join(tmpdir(), 'sigma-subagent-cwd-'))
+    const result = await subagentTool(kernel).execute(
+      { tasks: [{ prompt: '做点什么', agent: 'nope' }] },
+      execFor(cwd),
+    )
+
+    assert.equal(result.ok, false)
+    assert.match(result.content, /未知的预置智能体/u)
+    assert.match(result.content, /reviewer/u)
   } finally {
     await kernel.dispose()
   }
