@@ -99,6 +99,14 @@
       "path": "plugins/tool-subagent"
     },
     {
+      "id": "knowledge-office-parser",
+      "path": "plugins/knowledge-office-parser"
+    },
+    {
+      "id": "personal-knowledge",
+      "path": "plugins/personal-knowledge"
+    },
+    {
       "id": "tool-deliver",
       "path": "plugins/tool-deliver"
     },

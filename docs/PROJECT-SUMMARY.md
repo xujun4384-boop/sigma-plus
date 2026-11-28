@@ -1,10 +1,10 @@
 # Sigma Plus 项目总结
 
-> 更新时间：2026-11-25
+> 更新时间：2026-11-27
 > 定位：从零重建的「万物皆为插件」agent 运行时。Node/TS 作宿主，插件可以同时是能力（工具 / 技能 / MCP）、界面（布局 / 面板 / 主题）、资产与服务；通过 Python 桥兼容原 Sigma 的技能；远程访问插件 + Android 客户端让手机成为同一套运行时的第二块屏。
 > 约束：**不改 Sigma 本体**（`desktop\sigma Assist\sigma - 副本 - 副本`），所有新工作都在 `Sigma_Plus` 内完成；底座借鉴 Omega 中 dsh（deepseek-harness）的做法。
 >
-> 现状快照：7 个复用包 / 58 个插件 / 3 个应用（desktop、relay、android）/ 36 个市场技能 / 20 个本地 MCP server；`npm run typecheck` 通过，`npm test` 306 项全绿。
+> 现状快照：7 个复用包 / 61 个插件 / 3 个应用（desktop、relay、android）/ 36 个市场技能 / 20 个本地 MCP server；`npm run typecheck` 通过，`npm test` 369 项全绿。
 
 ---
 
@@ -20,23 +20,25 @@ Sigma_Plus/
 │   ├── ui-bundler/           # UI 插件按需打包（esbuild）、壳 HTML
 │   ├── ui-dev-server/        # 纯 Web 宿主（不开 Electron 调 UI）
 │   └── cli/                  # headless 运行与工具列表
-├── plugins/                  # 插件（58 个）
+├── plugins/                  # 插件（61 个）
 │   ├── 模型 provider          llm-openai / llm-anthropic / provider-mock
 │   ├── MCP                   mcp-client / mcp-catalog
 │   ├── Python 运行时          python-bridge / python-echo
 │   ├── 工具能力               tool-fs / tool-shell / tool-skill / tool-subagent / tool-todo /
 │   │                         tool-ask-user / tool-deliver / terminal / schedule / workspace
 │   ├── 厂商用量               provider-usage（配置驱动的余额 / 配额查询，不内置厂商清单）
+│   ├── 阿里云 SSH             ali-server-ssh（市场安装；ali_ssh_exec / ali_ssh_put，管「ECS 机器里面」的进程与文件，与管实例的 OpenAPI MCP 互补）
 │   ├── 应用重启               app-restart（app_restart 工具 + restart RPC；模型与界面都能热重启，非 Electron 宿主返回可操作错误）
 │   ├── 执行安全               shell-guard（放行/拒绝/审批判定）/ sandbox-windows-acl（Windows 受限令牌，默认关闭）
 │   ├── 桌面集成               notify-desktop（任务结束弹系统通知；非 Electron 宿主静默跳过）
 │   ├── 上下文与记忆           context-budget / context-compaction / client-memory-prompt / project-memory
+│   ├── 全局个人知识库         personal-knowledge（显式导入、BM25＋向量混合检索、按需读取）/ knowledge-office-parser（DOCX/XLSX/PDF/PPTX → 带溯源的结构化片段，可选 PPT 逐页预览）
 │   ├── 技能与市场             skill-filesystem / plugin-market
 │   ├── 远程与语音             remote-access / voice-input / voice-local
 │   ├── UI 布局                ui-layout-default / ui-layout-compact / ui-plugin-panels
 │   ├── UI 面板                ui-chat / ui-sessions / ui-preview / ui-preview-welcome / ui-file-tree /
 │   │                         ui-diff / ui-terminal / ui-todo / ui-subagent / ui-turn-stats /
-│   │                         ui-turn-changes / ui-workspace-extra / ui-tools / ui-usage
+│   │                         ui-turn-changes / ui-workspace-extra / ui-tools / ui-usage / ui-personal-knowledge
 │   ├── UI 设置页              ui-settings / ui-skills / ui-mcp / ui-market / ui-schedule /
 │   │                         ui-project-memory / ui-remote-access / ui-restart
 │   ├── UI 通用                ui-approval / ui-ask-user / ui-attachment / ui-font / ui-window-controls / ui-voice-input
@@ -55,7 +57,7 @@ Sigma_Plus/
 ## 2. 内核
 
 - **Context**（`packages/core/src/context.ts`）：服务表 + 每插件独立撤销栈（`effect`），`provide/require/on/emit/child`。插件卸载只撤销自己注册的东西；`pluginId` 由内核在激活时写入，供「配置写回哪个插件」这类需求使用。
-- **Kernel / Loader**（`loader.ts`）：读 profile + manifest，按 `inject` 拓扑激活；状态含 `pending/active/failed/disabled`；被禁用的插件仍出现在描述表里（设置页可重新启用）。
+- **Kernel / Loader**（`loader.ts`）：读 profile + manifest，按 `inject` 拓扑激活；状态含 `pending/active/failed/disabled`；被禁用的插件仍出现在描述表里（设置页可重新启用）。**故障边界**：profile 清单级错误（JSON 非法、条目缺 `path`、重复 id）中断加载；单个插件准备或激活失败只标记 `failed` 并记录原因，其余插件照常运行，设置页插件列表显示失败原因。
 - **插件形态**：
   - 函数插件 `apply(ctx, config)`；
   - 服务插件 `export default class { static inject; static provides; static Config }`；
@@ -105,6 +107,7 @@ Sigma_Plus/
 - **厂商用量**：右侧栏「用量」页签（`ui-usage`）展示各服务商的余额与配额进度条：余额一行一条（带币种），配额主读数是「已用百分比」，计数与重置时间放备注行；只有百分比可读的接口不展示换算出来的「剩余 100 制计数」。数据来自 `provider-usage` 插件的配置：每条厂商声明接口地址、鉴权引用名、以及从返回 JSON 取值用的路径（如 `balance_infos[0].total_balance`、`limits[0].detail.remaining`、`remainingPercent`，数组可用 `items` + `where` 按字段筛选某一项），代码不认厂商、也没有厂商白名单；结果默认缓存 60 秒，面板 5 分钟自动刷新。
 - **应用重启**：设置页「应用」页签（`ui-restart`）提供二次确认的重启按钮，调用内核插件 `app-restart` 的 `restart` RPC；模型侧对应 `app_restart` 工具（手机端远程会话同样可用）。模型触发时会等本轮回复结束再重启，界面触发则立即重启；重启走 Electron 的 `relaunch` + 正常退出（`before-quit` 清理内核），退出被拦住时兜底强退。非 Electron 宿主返回可操作错误。
 - **设置**：左上角三横线呼出左侧抽屉（`translateX`，Esc/遮罩关闭，DOM 跨渲染复用）。页签：通用 / 模型 / 插件 / 技能 / MCP / 市场 / 项目记忆 / 远程访问 / 自定义设置页。
+- **全局个人知识库**：右侧栏「知识库」面板与模型工具共用 `personal-knowledge` 插件。资料只由用户显式导入，数据落在 `<home>/personal-knowledge/`（与工作区无关），支持 Markdown、TXT、DOCX、XLSX、PDF、PPTX；导入时按内容哈希幂等，更新成功才原子替换索引。Embedding 走可配置的 OpenAI 兼容 `/embeddings` 服务，密钥只进凭据仓库；索引记录分块版本与向量指纹，模型或维度变化必须显式重建，避免混用旧向量。检索用通用 BM25＋向量余弦经 RRF 融合，不按业务关键词加权，并返回章节 / 页码 / 幻灯片等溯源。PPT 额外保存页面尺寸、元素坐标与层级、字体字号颜色、母版 / 布局 / 主题关联和图片引用；LibreOffice 可用时生成逐页 PNG，仅在明确指定页并开启 `includeImages` 时作为图片返回。项目事实仍以工作区文件和项目记忆为准；知识库不会被自动注入，也不收录聊天或扫描工作区。首日不含 OCR、重排模型、多租户权限与 PPT 1:1 复刻。
 - **模型页**：按 provider 插件自动分区（`kind=provider` 且配置含 `routes` 数组）；只显示服务摘要行（名称/id/地址/模型数 + 编辑/删除），增删改在居中的 720px 弹窗里完成。
   - 弹窗分「预设服务 / 自定义服务」：预设只选厂家下拉 + 一个 API Key（其余在折叠的高级设置里）；自定义才展开全部字段；编辑沿用同一形态。
   - 每个动作确认后立即写回配置并**热重载内核**，聊天模型下拉实时刷新（`llm/models-changed`）。
@@ -253,6 +256,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - **产物只发手机不落桌面**：桌面端目前没有产物清单面板。
 - **厂商用量只支持 Bearer 鉴权**：需要 HMAC 签名（如火山引擎账单 QueryBalanceAcct）的接口不能直接用路径配置，目前未支持；返回非 JSON 或路径不匹配会显示具体原因。
 - **应用重启仅在桌面端可用**：依赖 Electron 的 `app.relaunch()`，Web 预览与 CLI 宿主会返回可操作错误；重启会中断正在运行的一轮任务（模型触发时至少等本轮回复结束）。
+- **阿里云 SSH 只覆盖「机器内部」**：`ali_ssh_exec` / `ali_ssh_put` 通过本机 OpenSSH 在已声明的 ECS 上执行命令、推文件，管的是进程与文件；ECS 实例本身的开关机、规格、镜像仍要走阿里云 OpenAPI MCP，两者不要混用。远程执行默认需要用户批准，私钥只读路径不回显。
 - **UI 骨架插件**：`ui-plugin-manager / ui-layout-inspector / ui-statusbar` 是最早期骨架，未挂进默认 profile。
 - **仓库卫生**：`apps/android`、`apps/relay`、`plugins/remote-access` 曾长期未提交，2026-11-25 才纳入版本管理；根目录的 `.tmp-sigma-*.png` 调试截图已清理。
 

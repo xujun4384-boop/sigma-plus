@@ -1,0 +1,17 @@
+{
+  "id": "personal-knowledge",
+  "name": "全局个人知识库",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "跨工作区的显式资料导入、混合检索与 PPT 排版参考；数据保存在全局数据目录",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "prompt", "rpc", "paths", "credentials", "configs"],
+  "permissions": [
+    "rpc:personal-knowledge:*",
+    "rpc:knowledge-office-parser:parse",
+    "rpc:knowledge-office-parser:capabilities",
+    "service:tools",
+    "service:credentials"
+  ]
+}

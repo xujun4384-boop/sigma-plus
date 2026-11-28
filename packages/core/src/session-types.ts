@@ -50,7 +50,9 @@ export const SESSION_EVENT: SessionEventTypes = {
 export const COMPACTION_PREFIX = '[对话摘要] 更早的内容已压缩为下面的摘要：'
 
 export function compactionMessage(summary: string): LlmMessage {
-  return { role: 'user', content: `${COMPACTION_PREFIX}\n${summary.trim()}` }
+  // 摘要本来就是「宿主给模型看的」消息：标来源，聊天区与消息计数都会把它排除，
+  // 否则回放历史时它会被当成用户的新输入，连带被压缩掉的历史一起显示出来。
+  return { role: 'user', content: `${COMPACTION_PREFIX}\n${summary.trim()}`, source: { kind: 'compaction' } }
 }
 
 /**

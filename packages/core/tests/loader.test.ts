@@ -44,7 +44,7 @@ test('内核按服务依赖激活插件，卸载后不残留服务与工具', as
   assert.equal(kernel.ctx.has('llm'), false)
 })
 
-test('依赖服务始终缺失时加载失败并指出缺失项', async () => {
+test('依赖服务始终缺失时只隔离该插件，其余能力继续加载', async () => {
   const projectRoot = process.cwd()
   const pluginDir = await mkdtemp(join(tmpdir(), 'sigma-broken-'))
   await writeFile(join(pluginDir, 'plugin.json'), JSON.stringify({
@@ -62,9 +62,53 @@ test('依赖服务始终缺失时加载失败并指出缺失项', async () => {
 
   const kernel = await makeKernel([
     { id: 'broken-tool', path: pluginDir },
+    { id: 'tool-todo', path: join(projectRoot, 'plugins', 'tool-todo') },
   ], projectRoot)
 
-  await assert.rejects(() => kernel.load(), /missing-service/u)
+  await kernel.load()
+  try {
+    const broken = kernel.describePlugins().find((plugin) => plugin.id === 'broken-tool')
+    assert.equal(broken?.status, 'failed')
+    assert.deepEqual(broken?.missing, ['missing-service'])
+    assert.match(broken?.error ?? '', /missing-service/u)
+    // 一个插件坏掉不影响同批次的其它插件。
+    assert.equal(
+      kernel.describePlugins().find((plugin) => plugin.id === 'tool-todo')?.status,
+      'active',
+    )
+    assert.ok(kernel.tools.get('todo_write'))
+  } finally {
+    await kernel.dispose()
+  }
+})
+
+test('插件准备阶段失败被隔离，并记录可读原因', async () => {
+  const projectRoot = process.cwd()
+  const goodDir = await mkdtemp(join(tmpdir(), 'sigma-good-'))
+  await writeFile(join(goodDir, 'plugin.json'), JSON.stringify({
+    id: 'good-tool', name: 'Good', version: '0.1.0', kind: 'tool', entry: './index.ts',
+  }), 'utf8')
+  await writeFile(join(goodDir, 'index.ts'), 'export function apply() {}\n', 'utf8')
+  const badDir = await mkdtemp(join(tmpdir(), 'sigma-bad-entry-'))
+  await writeFile(join(badDir, 'plugin.json'), JSON.stringify({
+    id: 'bad-entry', name: 'Bad', version: '0.1.0', kind: 'tool', entry: './missing.ts',
+  }), 'utf8')
+
+  const kernel = await makeKernel([
+    { id: 'good-tool', path: goodDir },
+    { id: 'bad-entry', path: badDir },
+  ], projectRoot)
+
+  await kernel.load()
+  try {
+    const plugins = kernel.describePlugins()
+    assert.equal(plugins.find((plugin) => plugin.id === 'good-tool')?.status, 'active')
+    const bad = plugins.find((plugin) => plugin.id === 'bad-entry')
+    assert.equal(bad?.status, 'failed')
+    assert.match(bad?.error ?? '', /missing\.ts/u)
+  } finally {
+    await kernel.dispose()
+  }
 })
 
 test('被禁用的插件仍出现在 describePlugins 中，但不激活', async () => {
@@ -236,7 +280,7 @@ test('discover 目录自动扫描插件，显式条目优先且同 id 不重复'
   }
 })
 
-test('发现的插件激活失败不阻断内核，显式条目仍然严格报错', async () => {
+test('发现的插件激活失败不阻断内核', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sigma-discovery-broken-'))
   await writePlugin(root, 'good')
   await writePlugin(root, 'bad', { broken: true })
@@ -252,7 +296,7 @@ test('发现的插件激活失败不阻断内核，显式条目仍然严格报�
   }
 })
 
-test('发现的插件缺少运行时只标记为禁用，不影响启动', async () => {
+test('插件缺少运行时只标记失败，不影响启动', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sigma-discovery-runtime-'))
   await writePlugin(root, 'py-only', { runtime: 'python' })
   await writePlugin(root, 'node-only')
@@ -262,7 +306,7 @@ test('发现的插件缺少运行时只标记为禁用，不影响启动', async
   try {
     const states = kernel.pluginStates
     assert.equal(states.find((state) => state.id === 'node-only')?.status, 'active')
-    assert.equal(states.find((state) => state.id === 'py-only')?.status, 'disabled')
+    assert.equal(states.find((state) => state.id === 'py-only')?.status, 'failed')
   } finally {
     await kernel.dispose()
   }

@@ -3,7 +3,8 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Kernel, createLogger, promptBudget, success, type Agent } from '@sigma-plus/core'
+import { Kernel, createLogger, httpFailure, promptBudget, success, trimHistoryImages, type Agent, type LlmMessage } from '@sigma-plus/core'
+import { createBudgetHook } from '../src/index.ts'
 
 const silent = createLogger('test', { minLevel: 'error', sink: () => undefined })
 
@@ -94,4 +95,71 @@ test('不截断时超出窗口，本轮以 CONTEXT_WINDOW_EXCEEDED 结束', asyn
   } finally {
     await kernel.dispose()
   }
+})
+
+function imageMessage(index: number, count = 1): LlmMessage {
+  return {
+    role: 'user',
+    content: `[工具 read 返回的 ${count} 张图片]`,
+    images: Array.from({ length: count }, (_, offset) => ({
+      mediaType: 'image/png',
+      ref: `image-${index}-${offset}.png`,
+    })),
+  }
+}
+
+test('历史图片按数量裁剪：保留最新，旧图换成可重读占位', () => {
+  const messages: LlmMessage[] = [
+    { role: 'user', content: '开始' },
+    ...Array.from({ length: 13 }, (_, index) => imageMessage(index + 1)),
+    { role: 'assistant', content: [{ type: 'text', text: '继续' }] },
+  ]
+  const trimmed = trimHistoryImages(messages, { requestImageMaxCount: 8 })
+
+  assert.equal(trimmed.dropped, 5)
+  const kept = trimmed.messages.flatMap(message => (
+    message.role === 'user' && message.images ? message.images : []
+  ))
+  assert.equal(kept.length, 8)
+  assert.deepEqual(kept.map(image => image.ref), [
+    'image-6-0.png', 'image-7-0.png', 'image-8-0.png', 'image-9-0.png',
+    'image-10-0.png', 'image-11-0.png', 'image-12-0.png', 'image-13-0.png',
+  ])
+  const dropped = trimmed.messages[1]
+  assert.ok(dropped && dropped.role === 'user')
+  assert.equal(dropped.images, undefined)
+  assert.match(dropped.content, /已省略/u)
+  // 无图消息保持原样，输入不被修改。
+  assert.equal(trimmed.messages[0]?.content, '开始')
+  assert.equal(messages[1]?.role === 'user' && messages[1].images?.length, 1)
+})
+
+test('单条消息多图时只保留最新的若干张', () => {
+  const messages: LlmMessage[] = [imageMessage(1, 5)]
+  const trimmed = trimHistoryImages(messages, { requestImageMaxCount: 2 })
+  assert.equal(trimmed.dropped, 3)
+  const kept = trimmed.messages[0]
+  assert.ok(kept && kept.role === 'user')
+  assert.deepEqual(kept.images?.map(image => image.ref), ['image-1-3.png', 'image-1-4.png'])
+})
+
+test('预算钩子在请求前裁剪图片，不写回会话', async () => {
+  const hook = createBudgetHook({ requestImageMaxCount: 3 })
+  const messages = Array.from({ length: 6 }, (_, index) => imageMessage(index + 1))
+  const patch = await hook.project({
+    sessionId: 's', provider: 'p', model: { provider: 'p', id: 'm' }, messages, tools: [], logger: silent,
+  })
+  assert.ok(patch && patch.messages)
+  const kept = patch.messages.flatMap((message: LlmMessage) => (
+    message.role === 'user' && message.images ? message.images : []
+  ))
+  assert.equal(kept.length, 3)
+  assert.equal(messages.length, 6)
+})
+
+test('413 给出可操作的体积过大提示', () => {
+  const failure = httpFailure(413, '{"error":{"message":"Failed to buffer the request body: length limit exceeded"}}')
+  assert.equal(failure.code, 'INVALID_REQUEST')
+  assert.match(failure.message, /请求体积过大/u)
+  assert.match(failure.message, /图片/u)
 })

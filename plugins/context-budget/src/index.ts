@@ -2,6 +2,7 @@ import {
   BUDGET_DEFAULTS,
   estimateRequestTokens,
   promptBudget,
+  trimHistoryImages,
   truncateToolResults,
   type Context,
   type JsonSchema,
@@ -16,6 +17,7 @@ export interface ContextBudgetConfig {
   toolResultMaxChars?: number
   toolResultHeadChars?: number
   toolResultTailChars?: number
+  requestImageMaxCount?: number
 }
 
 export const Config: JsonSchema = {
@@ -47,6 +49,12 @@ export const Config: JsonSchema = {
       default: BUDGET_DEFAULTS.toolResultTailChars,
       description: '截断时保留的尾部字符数',
     },
+    requestImageMaxCount: {
+      type: 'integer',
+      minimum: 0,
+      default: BUDGET_DEFAULTS.requestImageMaxCount,
+      description: '每次请求最多携带多少张历史图片；更早的图片不随请求发送，可避免请求体超限（0 表示不裁剪）',
+    },
   },
 }
 
@@ -68,7 +76,12 @@ export function createBudgetHook(options: LlmBudgetOptions = {}): RequestProject
     // 预算面对的是最终请求，必须看到其它钩子注入的内容，所以排在最后。
     order: 1000,
     project(input) {
-      const truncated = truncateToolResults(input.messages, options)
+      // 图片先裁：它不进 token 估算，但会直接放大请求体。
+      const images = trimHistoryImages(input.messages, options)
+      if (images.dropped > 0) {
+        input.logger.debug(`已省略 ${images.dropped} 张较早的图片以控制请求体积`)
+      }
+      const truncated = truncateToolResults(images.messages, options)
       if (truncated.truncated > 0) {
         input.logger.debug(`已截断 ${truncated.truncated} 条工具结果以适配上下文`)
       }

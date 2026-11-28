@@ -73,6 +73,33 @@ function execFor(
   }
 }
 
+test('默认委派指引聚焦独立任务，不按工具调用数量强制派发', async () => {
+  const kernel = await makeKernel({ turns: [{ text: '子任务结果' }] })
+
+  try {
+    const guidance = kernel.ctx.require<{ render(): string }>('prompt').render()
+    assert.match(guidance, /自包含、聚焦/u)
+    assert.match(guidance, /范围和排除项/u)
+    assert.doesNotMatch(guidance, /2-5|超过 8 次/u)
+
+    const result = await subagentTool(kernel).execute(
+      { tasks: [{ prompt: '确认项目约定的测试命令' }] },
+      execFor(await mkdtemp(join(tmpdir(), 'sigma-subagent-cwd-'))),
+    )
+    const data = result.data as { subagentBatch?: Array<{ sessionId?: string }> }
+    const events = await kernel.sessions.read(data.subagentBatch?.[0]?.sessionId ?? '')
+    const userMessage = events.find((event) => (
+      event.type === 'message'
+      && (event.data as { message?: { role?: string } }).message?.role === 'user'
+    ))
+    const content = String((userMessage?.data as { message?: { content?: string } }).message?.content)
+    assert.match(content, /证据足以支持结论/u)
+    assert.match(content, /确认项目约定的测试命令/u)
+  } finally {
+    await kernel.dispose()
+  }
+})
+
 test('批量任务在独立会话里执行，结果汇总回父级', async () => {
   const kernel = await makeKernel({
     turns: [{ text: '子任务结果' }],

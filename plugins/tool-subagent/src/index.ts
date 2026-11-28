@@ -35,11 +35,19 @@ export interface SubagentConfig {
   guidance?: string
 }
 
-const DEFAULT_GUIDANCE = '任务拆分：当同一个目标需要多条独立线索并行推进，或预计要连续调用很多次工具'
-  + '（对照多份文档、分批读取/修改多个文件、同时查多个来源）时，先用 subagent 一次派发 2-5 个子任务并行执行；'
-  + '不要因为“先试几次看看”就逐个调用。子代理有独立上下文，中间结果不占当前对话，'
-  + '适合会产生大量中间输出的工作。每条任务描述必须自带目标、约束和相关路径；'
-  + '单个简单问题直接做，不必委派。'
+const DEFAULT_GUIDANCE = '子代理委派：只为自包含、聚焦且能独立推进的工作使用 subagent，'
+  + '例如一条范围明确的调研线索、一组独立文件的检查或修改；不要让子代理重新探索或扩大原始目标。'
+  + '单个问题、需要逐步判断的任务直接由主代理处理，不因工具调用较多就自动拆分。'
+  + '确有多条互不依赖的线索时，在同一次调用中一起派发；每个子代理有独立上下文，只返回最终结果，不共享中间步骤。'
+  + '每条任务必须写清：要回答或完成的具体目标、范围和排除项、必须保留的证据或文件、期望结果形式、何时停止。'
+  + '证据足以回答、交付物已完成，或继续尝试不会改变结论时就结束；不要重复验证同一信息，'
+  + '遇到阻碍时报告已确认结果、尝试过的路径和剩余缺口，不以无限重试换取完整性。'
+
+const DELEGATED_RESULT_GUIDANCE = '你是受托执行聚焦任务的子代理，只能处理任务明确给出的范围，不扩大目标或追加无关调研。'
+  + '完成任务指定的交付形式，并在最终回复中给出结论、支持结论的必要证据（如来源 URL、文件路径或验证结果）、'
+  + '以及仍未解决的不确定项；父代理只能看到你的最终结果，看不到中间工具输出和推理过程。'
+  + '证据足以支持结论或交付物已完成时立即停止；不需要穷尽所有来源，也不要为重复确认同一信息继续搜索。'
+  + '信息不足、访问受阻或尝试未取得新证据时，说明已确认的事实、关键尝试和剩余缺口后结束，不要反复换方式重试。'
 
 export const Config: JsonSchema = {
   type: 'object',
@@ -240,7 +248,7 @@ export function apply(ctx: Context, config: SubagentConfig): void {
       await acquire()
       try {
         const result = await agent.run({
-          prompt: spec.prompt,
+          prompt: [DELEGATED_RESULT_GUIDANCE, spec.prompt].join('\n\n'),
           cwd: spec.cwd ?? exec.cwd,
           signal: controller.signal,
           maxIterations: spec.maxIterations,
@@ -258,7 +266,7 @@ export function apply(ctx: Context, config: SubagentConfig): void {
           ...(spec.reasoning ?? inherit.reasoning
             ? { reasoning: spec.reasoning ?? inherit.reasoning }
             : {}),
-          ...(system ? { system } : {}),
+          ...(system !== undefined ? { system } : {}),
           onEvent: (event) => {
             markStarted()
             exec.stream?.('subagent/event', {
@@ -346,10 +354,11 @@ export function apply(ctx: Context, config: SubagentConfig): void {
 
   ctx.effect(() => tools.register<SubagentArgs>({
     name: 'subagent',
-    description: '把一批独立任务交给子代理并行执行并返回汇总结果。'
-      + '子代理有独立上下文，适合会产生大量中间输出的工作：对照多份文档、批量读取或修改多个文件、多路检索。'
-      + '当同一目标需要多条独立线索，或预计连续调用工具超过 8 次时，优先用本工具并行推进；单个简单问题直接做。'
-      + '子代理看不到当前对话，每条 prompt 必须自带目标、约束与相关路径。'
+    description: '把自包含、聚焦且能独立推进的任务交给子代理并行执行，并返回最终结果。'
+      + '子代理有独立上下文，适合一条范围明确的调研线索或一组独立文件的检查、修改；不要让它重新探索或扩大原始目标。'
+      + '单个问题或需要逐步判断的任务直接处理；确有多条互不依赖的线索时在同一次调用中派发。'
+      + '每条 prompt 必须写清目标、范围和排除项、必要证据或文件、交付形式及停止条件。'
+      + '证据足够、交付完成或继续尝试不会改变结论时结束；遇到阻碍时报告已确认结果、关键尝试和剩余缺口。'
       + (mode === 'async' ? '当前为后台模式：启动后父级会继续执行，收尾时统一等待结果。' : ''),
     parameters: {
       tasks: {
@@ -359,7 +368,11 @@ export function apply(ctx: Context, config: SubagentConfig): void {
         items: {
           type: 'object',
           properties: {
-            prompt: { type: 'string', required: true, description: '交给子代理的完整任务描述' },
+            prompt: {
+              type: 'string',
+              required: true,
+              description: '完整且自包含的任务：具体目标、范围与排除项、必要证据或文件、交付形式和停止条件',
+            },
             label: { type: 'string', description: '界面显示的短标签；省略自动编号' },
             cwd: { type: 'string', description: '子任务工作目录；省略沿用当前目录' },
             tools: {
@@ -395,7 +408,7 @@ export function apply(ctx: Context, config: SubagentConfig): void {
         return failure(`委派深度已达上限 ${maxDepth}，请直接完成当前任务`)
       }
 
-      const system = typeof args.system === 'string' && args.system.trim()
+      const system = typeof args.system === 'string'
         ? args.system.trim()
         : config.system
       exec.stream?.('subagent/batch-start', {

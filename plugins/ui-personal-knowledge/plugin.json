@@ -1,0 +1,10 @@
+{
+  "id": "ui-personal-knowledge",
+  "name": "全局个人知识库",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "右侧栏面板：配置向量服务、显式导入资料、测试检索、重建与删除",
+  "entry": "./src/index.ts",
+  "permissions": ["rpc:personal-knowledge:*"]
+}

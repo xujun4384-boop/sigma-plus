@@ -443,6 +443,8 @@ export interface UiPluginDescriptor {
   enabled: boolean
   locked: boolean
   status?: string
+  /** 插件被隔离时的可读原因，供设置页排障。 */
+  error?: string
   config?: Record<string, unknown>
   configSchema?: UiJsonSchema
   /** 内核插件声明的界面：由通用渲染插件画出来，不需要前端代码。 */

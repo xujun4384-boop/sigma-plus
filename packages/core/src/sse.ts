@@ -117,7 +117,14 @@ export function httpFailure(status: number, body: string, retryAfterMs?: number)
   if (status === 429) {
     return { code: 'RATE_LIMIT', message: `请求过于频繁或被限流${suffix}`, status, ...withRetry }
   }
-  if (status === 400 || status === 404 || status === 413 || status === 422) {
+  if (status === 413) {
+    return {
+      code: 'INVALID_REQUEST',
+      message: `请求体积过大（413）${suffix}。常见原因是历史中图片过多；可新开会话，或减少读取大图后重试。`,
+      status,
+    }
+  }
+  if (status === 400 || status === 404 || status === 422) {
     if (isContextOverflow(detail)) {
       return { code: 'CONTEXT_WINDOW_EXCEEDED', message: `上下文超出模型窗口${suffix}`, status }
     }

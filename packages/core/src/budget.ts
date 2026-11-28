@@ -17,6 +17,8 @@ export interface LlmBudgetOptions {
   toolResultMaxChars?: number
   toolResultHeadChars?: number
   toolResultTailChars?: number
+  /** 请求里最多带多少张历史图片；更早的图片不再随请求发送（0 表示不裁剪）。 */
+  requestImageMaxCount?: number
 }
 
 export const BUDGET_DEFAULTS = {
@@ -24,6 +26,7 @@ export const BUDGET_DEFAULTS = {
   toolResultMaxChars: 16000,
   toolResultHeadChars: 12000,
   toolResultTailChars: 2000,
+  requestImageMaxCount: 8,
 } as const
 
 /**
@@ -112,6 +115,47 @@ export function truncateToolResults(
     }
   })
   return { messages: output, truncated }
+}
+
+/**
+ * 按数量裁剪历史图片：图片不进 token 估算，却会在每次请求里被水合成 base64，
+ * 因此读图较多的长会话会把请求体撑到超过服务端 body 上限（HTTP 413）。
+ * 只改请求副本，会话日志与媒体文件保持完整；被裁掉的消息会留下文字占位，
+ * 模型需要时可以重新读取原文件。
+ */
+export function trimHistoryImages(
+  messages: readonly LlmMessage[],
+  options: LlmBudgetOptions = {},
+): { messages: LlmMessage[]; dropped: number } {
+  const max = options.requestImageMaxCount ?? BUDGET_DEFAULTS.requestImageMaxCount
+  if (max <= 0) return { messages: [...messages], dropped: 0 }
+  const total = messages.reduce((count, message) => (
+    message.role === 'user' && message.images?.length ? count + message.images.length : count
+  ), 0)
+  if (total <= max) return { messages: [...messages], dropped: 0 }
+
+  let remaining = max
+  let dropped = 0
+  const output = [...messages]
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message?.role !== 'user' || !message.images?.length) continue
+    if (remaining >= message.images.length) {
+      remaining -= message.images.length
+      continue
+    }
+    const kept = message.images.slice(message.images.length - remaining)
+    dropped += message.images.length - kept.length
+    remaining = 0
+    output[index] = kept.length > 0
+      ? { ...message, images: kept }
+      : {
+          ...message,
+          content: `${message.content}\n[较早的 ${message.images.length} 张图片已省略以控制请求体积；需要时请重新读取原文件]`.trim(),
+          images: undefined,
+        }
+  }
+  return { messages: output, dropped }
 }
 
 /**

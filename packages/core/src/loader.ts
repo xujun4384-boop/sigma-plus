@@ -6,7 +6,7 @@ import { ApprovalBroker } from './approval.ts'
 import { Context, PermissionSet } from './context.ts'
 import { CredentialStore } from './credentials.ts'
 import { isDisposable } from './disposable.ts'
-import { PluginError } from './errors.ts'
+import { errorMessage, PluginError } from './errors.ts'
 import { EventBus } from './event-bus.ts'
 import { GuardRegistry } from './guards.ts'
 import { LlmRouter } from './llm.ts'
@@ -73,6 +73,8 @@ export interface KernelPluginInfo {
   /** 已注册的 RPC 操作，供宿主界面生成入口与表单。 */
   operations: PluginOperationInfo[]
   missing: string[]
+  /** 失败原因：插件被隔离时给出可读说明，供设置页展示。 */
+  error?: string
 }
 
 interface FunctionPluginModule {
@@ -162,6 +164,8 @@ export class Kernel {
   readonly #discoverDirs: string[]
   readonly #configWriter?: (pluginId: string, config: Record<string, unknown>) => Promise<void>
   readonly #logger: Logger
+  /** 准备阶段就失败的插件：保留条目标识与原因，供设置页展示“哪个插件坏了”。 */
+  readonly #failures: Array<{ entry: PluginEntry; error: unknown }> = []
   readonly #states: RuntimeState[] = []
   #loaded = false
 
@@ -234,9 +238,9 @@ export class Kernel {
     }))
   }
 
-  /** 设置页用的完整插件描述，包含被禁用的插件。 */
+  /** 设置页用的完整插件描述，包含被禁用的插件与准备阶段就失败的插件。 */
   describePlugins(): KernelPluginInfo[] {
-    return this.#states.map((state) => ({
+    const active = this.#states.map((state) => ({
       id: state.manifest.id,
       name: state.manifest.name,
       version: state.manifest.version,
@@ -251,7 +255,25 @@ export class Kernel {
       ...(state.manifest.ui ? { ui: state.manifest.ui } : {}),
       operations: this.rpc.describe(state.manifest.id),
       missing: [...state.missing],
+      ...(state.error === undefined ? {} : { error: errorMessage(state.error) }),
     }))
+    // 清单都读不出来的插件也要露出来，否则用户只看到“少了一个插件”。
+    const failed = this.#failures.map(({ entry, error }) => ({
+      id: entry.id,
+      name: entry.id,
+      version: '0.0.0',
+      kind: 'tool',
+      runtime: 'node',
+      description: '',
+      enabled: entry.enabled !== false,
+      locked: false,
+      status: 'failed' as PluginStatus,
+      config: {},
+      operations: [],
+      missing: [],
+      error: errorMessage(error),
+    }))
+    return [...active, ...failed]
   }
 
   async load(): Promise<void> {
@@ -308,9 +330,10 @@ export class Kernel {
       try {
         state = await this.#prepare(entry, discoveredEntry)
       } catch (error) {
-        // 扫描发现但准备失败（入口坏了等）只跳过；显式条目仍严格报错。
-        if (!discoveredEntry) throw error
-        this.#logger.warn(`发现的插件准备失败，已跳过: ${entry.id}`, error)
+        // 清单损坏、入口语法不被运行时支持等，都只影响这个插件自己：
+        // profile 结构错误在更早的 assertProfile 已经中断，这里不再牺牲整个内核。
+        this.#logger.error(`插件准备失败，已隔离: ${entry.id}`, error)
+        this.#failures.push({ entry, error })
         continue
       }
       if (entry.enabled === false) {
@@ -323,17 +346,11 @@ export class Kernel {
     await this.#flush()
 
     const pending = this.#states.filter((state) => state.status === 'pending')
-    const blocking = pending.filter((state) => !state.discovered)
-    if (blocking.length > 0) {
-      const detail = blocking
-        .map((state) => `${state.manifest.id} 需要 [${state.missing.join(', ')}]`)
-        .join('; ')
-      throw new PluginError(`以下插件的依赖服务始终未就绪: ${detail}`)
-    }
-    // 扫描发现的插件在环境不满足时只跳过，不影响内核启动。
+    // 依赖永远缺失的插件同样只隔离：内核其余能力继续可用，界面能看到缺什么。
     for (const state of pending) {
-      state.status = 'disabled'
-      this.#logger.warn(`发现的插件未就绪，已跳过: ${state.manifest.id}（缺少 ${state.missing.join(', ')}）`)
+      state.status = 'failed'
+      state.error = new PluginError(`依赖未就绪: ${state.missing.join(', ')}`)
+      this.#logger.error(`插件未就绪，已隔离: ${state.manifest.id}（缺少 ${state.missing.join(', ')}）`)
     }
 
     this.#loaded = true
@@ -530,15 +547,11 @@ export class Kernel {
         }
         state.missing = missing
         if (missing.length > 0) continue
-        if (state.discovered) {
-          // 扫描发现的插件坏了只跳过，不影响其它插件加载。
-          try {
-            await this.#activate(state)
-          } catch (error) {
-            this.#logger.warn(`发现的插件激活失败，已跳过: ${state.manifest.id}`, error)
-          }
-        } else {
+        try {
           await this.#activate(state)
+        } catch (error) {
+          // 单个插件激活失败（入口抛错、运行时不可用等）只降级它自己。
+          this.#logger.error(`插件激活失败，已隔离: ${state.manifest.id}`, error)
         }
         progressed = true
       }

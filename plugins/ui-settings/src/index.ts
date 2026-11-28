@@ -1259,6 +1259,12 @@ const plugin: UiPluginDefinition = {
         desc.textContent = info.description || info.id
 
         main.append(name, meta, desc)
+        if (info.error) {
+          const failure = document.createElement('div')
+          failure.className = 'settings-plugin-desc'
+          failure.textContent = `失败原因：${info.error}`
+          main.append(failure)
+        }
 
         const actions = document.createElement('div')
         actions.className = 'settings-plugin-actions'

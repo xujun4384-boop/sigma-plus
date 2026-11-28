@@ -1,0 +1,8 @@
+{
+  "name": "@sigma-plus/plugin-ali-server-ssh",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "description": "阿里云 ECS 的 SSH 运维：远程执行命令与推送文件"
+}

@@ -1,0 +1,33 @@
+{
+  "id": "knowledge-office-parser",
+  "name": "知识库 Office 解析器",
+  "version": "0.1.0",
+  "kind": "asset",
+  "runtime": "node",
+  "description": "按需把 DOCX/XLSX/PDF/PPTX 转为带溯源的结构化知识片段；不直接暴露聊天工具",
+  "entry": "./src/index.ts",
+  "inject": ["rpc"],
+  "permissions": ["rpc:knowledge-office-parser:*"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "type": "string",
+        "default": "python",
+        "description": "Python 解释器命令；Windows 只装了启动器时可改成 py"
+      },
+      "args": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "传给解释器的固定参数"
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "default": 180000,
+        "minimum": 1000,
+        "description": "单次解析超时（毫秒）"
+      }
+    }
+  }
+}

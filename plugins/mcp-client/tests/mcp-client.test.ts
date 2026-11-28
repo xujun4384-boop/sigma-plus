@@ -234,11 +234,10 @@ test('缺少凭据占位符时 server 接入失败', async () => {
   })
 
   try {
-    await assert.rejects(() => kernel.load(), (error: unknown) => {
-      const cause = (error as { cause?: unknown } | undefined)?.cause
-      const message = cause instanceof Error ? cause.message : String(cause ?? error)
-      return /缺少凭据 MCP_MISSING_KEY/u.test(message)
-    })
+    await kernel.load()
+    const plugin = kernel.describePlugins().find((item) => item.id === 'mcp-client')
+    assert.equal(plugin?.status, 'failed')
+    assert.match(plugin?.error ?? '', /缺少凭据 MCP_MISSING_KEY/u)
   } finally {
     await kernel.dispose()
     await fixture.close()
@@ -288,7 +287,7 @@ test('MCP 状态由插件 RPC 提供，卸载后操作被移除', async () => {
   await assert.rejects(() => kernel.rpc.invoke('mcp-catalog', 'parse', { text: '{}' }), /未知插件操作/u)
 })
 
-test('strict 模式下 server 启动失败会让加载失败', async () => {
+test('strict 模式下 server 启动失败只让本插件失败，不拖垮内核', async () => {
   const { kernel } = await makeKernel({
     toolName: 'mcp_broken_echo',
     strict: true,
@@ -298,6 +297,12 @@ test('strict 模式下 server 启动失败会让加载失败', async () => {
     }],
   })
 
-  await assert.rejects(() => kernel.load(), /插件激活失败/u)
-  await kernel.dispose()
+  await kernel.load()
+  try {
+    const plugin = kernel.describePlugins().find((item) => item.id === 'mcp-client')
+    assert.equal(plugin?.status, 'failed')
+    assert.match(plugin?.error ?? '', /missing-command|启动|spawn|ENOENT/u)
+  } finally {
+    await kernel.dispose()
+  }
 })

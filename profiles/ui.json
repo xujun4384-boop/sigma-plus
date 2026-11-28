@@ -22,6 +22,7 @@
     { "id": "ui-mcp", "path": "plugins/ui-mcp" },
     { "id": "ui-skills", "path": "plugins/ui-skills" },
     { "id": "ui-project-memory", "path": "plugins/ui-project-memory" },
+    { "id": "ui-personal-knowledge", "path": "plugins/ui-personal-knowledge" },
     { "id": "ui-market", "path": "plugins/ui-market" },
     { "id": "ui-preview", "path": "plugins/ui-preview" },
     { "id": "ui-diff", "path": "plugins/ui-diff" },

@@ -53,6 +53,8 @@ test('回放时折叠压缩事件，结果与 loop 一致', () => {
 
   assert.equal(replayed.length, 3)
   assert.ok(replayed[0]?.role === 'user' && replayed[0].content.includes(COMPACTION_PREFIX))
+  // 摘要是宿主给模型看的消息：必须带来源标记，聊天区据此不把它当成用户新输入。
+  assert.equal(replayed[0]?.source?.kind, 'compaction')
   assert.equal(replayed[1]?.role, 'user')
   assert.equal(replayed[2]?.role, 'assistant')
 })
