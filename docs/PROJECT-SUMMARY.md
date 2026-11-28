@@ -46,6 +46,7 @@ Sigma_Plus/
 ├── apps/desktop/             # Electron 壳（无边框窗口、sigma:// 协议、IPC、smoke）
 ├── apps/relay/               # 公网中转（ws 隧道；RELAY_HOST_KEY / RELAY_PORT / RELAY_MAX_FRAME_MB）
 ├── apps/android/             # Android 手机端（Kotlin + Compose，com.sigma.plus.remote）
+├── apps/browser-extension/   # Chrome / Edge 扩展：连 ws://127.0.0.1:8765/ws/browser，交给 network-bridge MCP 驱动
 ├── mcp/                      # 20 个可直接接入的本地 MCP server（office / playwright / 搜索 / 图像音视频 / 邮件 / 地图 …）
 ├── market/skills/            # 37 个技能（市场源）
 ├── python/sigma_plugin_sdk/  # Python 插件 SDK（握手、JSON-RPC 服务端、取消）
@@ -130,6 +131,7 @@ Sigma_Plus/
   - 附件：`dialog:select-files`（系统多选文件对话框，取消返回空数组）。
 - 内核在插件配置变更后就地重建（`reloadKernel`），无需重启应用。
 - 任务完成通知由 `plugins/notify-desktop` 提供（不在底座）：装饰 `agent.run` 监听 `turn/end`，窗口不在前台时弹系统通知（完成 / 失败），正文取会话首条用户消息；取消、超步数、子代理子会话、无窗口都不弹。Electron 能力用 `createRequire(import.meta.url)('electron')` 取，非 Electron 宿主（CLI / Web）自动跳过；只在 `agent.run === 自己那层包装` 时撤销，不会误删远程桥接的包装。
+- **浏览器扩展**（`apps/browser-extension`，Chrome / Edge MV3）：后台服务工作线程连 `ws://127.0.0.1:8765/ws/browser`，由市场里的 `network-bridge` MCP 转发命令；内容脚本提供 `snapshot / smart_click / fill / get_page_text / hover` 等页面操作，后台补齐 `cdp_*`、导航、标签页与截图。没有侧边面板（Plus 不提供 `/api/panel-chat` 这类后端），popup 只看连接状态与重连；清单结构、默认端口与关键动作由 `apps/browser-extension/tests` 守住，避免与服务端漂移。
 
 ## 6. 远程访问（手机端）
 

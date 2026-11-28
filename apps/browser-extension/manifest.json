@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "Sigma Plus Browser Bridge",
+  "version": "1.0.0",
+  "description": "让 Sigma Plus 通过本地 WebSocket 操控浏览器：读取页面结构、点击元素、填写表单、截图。",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "tabs",
+    "storage",
+    "alarms",
+    "debugger",
+    "bookmarks"
+  ],
+  "host_permissions": [
+    "<all_urls>",
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "ws://127.0.0.1/*",
+    "ws://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' http://127.0.0.1:8765 http://localhost:8765 ws://127.0.0.1:8765 ws://localhost:8765"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "Sigma Plus 浏览器桥",
+    "default_popup": "popup.html"
+  }
+}
