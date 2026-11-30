@@ -517,6 +517,8 @@ private fun ArtifactSection(
     onDownload: (ArtifactInfo) -> Unit,
     onOpen: (ArtifactInfo) -> Unit,
 ) {
+    // 每一轮产物默认收起，点标题行展开；列表更新（新的一轮）后重新收起。
+    var expanded by remember(artifacts) { mutableStateOf(false) }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -524,7 +526,12 @@ private fun ArtifactSection(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(
                     Icons.Outlined.Description,
                     contentDescription = null,
@@ -543,15 +550,23 @@ private fun ArtifactSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-            Spacer(Modifier.height(4.dp))
-            for (item in artifacts) {
-                ArtifactRow(
-                    artifact = item,
-                    state = downloads[item.id] ?: ArtifactDownload.Idle,
-                    onDownload = { onDownload(item) },
-                    onOpen = { onOpen(item) },
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
                 )
+            }
+            if (expanded) {
+                Spacer(Modifier.height(4.dp))
+                for (item in artifacts) {
+                    ArtifactRow(
+                        artifact = item,
+                        state = downloads[item.id] ?: ArtifactDownload.Idle,
+                        onDownload = { onDownload(item) },
+                        onOpen = { onOpen(item) },
+                    )
+                }
             }
         }
     }

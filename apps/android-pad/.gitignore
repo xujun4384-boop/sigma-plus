@@ -1,0 +1,17 @@
+# Gradle / Android 构建产物
+.gradle/
+.kotlin/
+build/
+captures/
+.cxx/
+local.properties
+
+# IDE
+.idea/
+*.iml
+
+# 产物与签名
+*.apk
+*.aab
+*.jks
+*.keystore

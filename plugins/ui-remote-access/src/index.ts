@@ -144,11 +144,11 @@ const plugin: UiPluginDefinition = {
 
       const hint = document.createElement('p')
       hint.className = 'remote-hint'
-      hint.textContent = '连接信息包含访问令牌，请只发给自己。手机端优先使用下面的配对二维码。'
+      hint.textContent = '连接信息包含访问令牌，请只发给自己。手机或 Pad 优先使用下面的配对二维码。'
 
       const pairingTitle = document.createElement('h3')
       pairingTitle.className = 'remote-section-title'
-      pairingTitle.textContent = '手机配对'
+      pairingTitle.textContent = '设备配对'
 
       const pairingActions = document.createElement('div')
       pairingActions.className = 'remote-actions'
@@ -164,7 +164,7 @@ const plugin: UiPluginDefinition = {
 
       const pairingHint = document.createElement('p')
       pairingHint.className = 'remote-hint'
-      pairingHint.textContent = '配对码 5 分钟内有效，只能使用一次；手机扫码后会自动完成配对。'
+      pairingHint.textContent = '配对码 5 分钟内有效，只能使用一次；手机或 Pad 扫码后会自动完成配对。'
 
       const qrBox = document.createElement('div')
       qrBox.className = 'remote-qr'
@@ -245,8 +245,8 @@ const plugin: UiPluginDefinition = {
           codeLine.hidden = false
           expireLine.hidden = false
           pairingHint.textContent = pairing.relayUrl
-            ? '手机扫码后会自动配对；配对码 5 分钟内有效，只能使用一次。'
-            : '当前未配置中转，手机需要与电脑在同一局域网；建议先在插件配置里填写中转地址。'
+            ? '手机或 Pad 扫码后会自动配对；配对码 5 分钟内有效，只能使用一次。'
+            : '当前未配置中转，手机或 Pad 需要与电脑在同一局域网；建议先在插件配置里填写中转地址。'
         } catch (error) {
           if (disposed) return
           setStatus(`生成二维码失败：${messageOf(error)}`)
@@ -427,7 +427,7 @@ const plugin: UiPluginDefinition = {
           if (!pairing) return
           if (bridge.writeClipboard) {
             await bridge.writeClipboard(pairing.payload)
-            setStatus('配对链接已复制，请粘贴到手机端')
+            setStatus('配对链接已复制，请粘贴到手机或 Pad')
           } else {
             info.hidden = false
             info.textContent = pairing.payload

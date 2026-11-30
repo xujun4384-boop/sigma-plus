@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SigmaRemote" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <!-- 启动动画是深色底：首帧就用同色，避免白闪。 -->
+        <item name="android:windowBackground">#1A1B1E</item>
+        <item name="android:windowSplashScreenBackground">#1A1B1E</item>
+    </style>
+</resources>

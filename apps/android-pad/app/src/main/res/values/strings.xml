@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sigma Plus Pad</string>
+    <!-- 系统分享面板里显示的名字 -->
+    <string name="share_target_label">发送到 Sigma Plus Pad</string>
+</resources>
