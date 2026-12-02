@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -38,6 +39,7 @@ object Methods {
     const val ARTIFACTS_LIST = "artifacts.list"
     const val ARTIFACTS_READ = "artifacts.read"
     const val FILES_UPLOAD = "files.upload"
+    const val USAGE_SNAPSHOT = "usage.snapshot"
 }
 
 data class PairingLink(
@@ -150,6 +152,32 @@ data class SettingsSnapshot(
     val tools: List<ToolInfo> = emptyList(),
     val skills: List<SkillInfo> = emptyList(),
     val mcp: List<McpServerInfo> = emptyList(),
+)
+
+/** 厂商用量：余额 / 配额，与电脑端 ui-usage 面板同一份数据。 */
+data class UsageMeter(
+    val label: String,
+    val kind: String,
+    val amount: Double? = null,
+    val currency: String? = null,
+    val used: Double? = null,
+    val limit: Double? = null,
+    val percentOnly: Boolean = false,
+    val resetAt: String? = null,
+)
+
+data class UsageResult(
+    val id: String,
+    val label: String,
+    val ok: Boolean,
+    val error: String? = null,
+    val missingKey: Boolean = false,
+    val meters: List<UsageMeter> = emptyList(),
+)
+
+data class UsageSnapshot(
+    val items: List<UsageResult> = emptyList(),
+    val fetchedAt: String = "",
 )
 
 data class ActiveRunInfo(
@@ -342,6 +370,7 @@ fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
 fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+fun JsonObject.dbl(key: String): Double? = (this[key] as? JsonPrimitive)?.doubleOrNull
 
 fun parseWorkspaceInfo(obj: JsonObject?): WorkspaceInfo? {
     val root = obj?.str("root") ?: return null
@@ -396,6 +425,35 @@ fun parseSettingsSnapshot(obj: JsonObject?): SettingsSnapshot {
     }.orEmpty()
 
     return SettingsSnapshot(tools = tools, skills = skills, mcp = mcp)
+}
+
+fun parseUsageSnapshot(obj: JsonObject?): UsageSnapshot {
+    val items = obj?.arr("items")?.mapNotNull { raw ->
+        val item = raw as? JsonObject ?: return@mapNotNull null
+        val id = item.str("id") ?: return@mapNotNull null
+        val meters = item.arr("meters")?.mapNotNull { meterRaw ->
+            val meter = meterRaw as? JsonObject ?: return@mapNotNull null
+            UsageMeter(
+                label = meter.str("label") ?: "",
+                kind = meter.str("kind") ?: "amount",
+                amount = meter.dbl("amount"),
+                currency = meter.str("currency"),
+                used = meter.dbl("used"),
+                limit = meter.dbl("limit"),
+                percentOnly = meter.bool("percentOnly") == true,
+                resetAt = meter.str("resetAt"),
+            )
+        }.orEmpty()
+        UsageResult(
+            id = id,
+            label = item.str("label") ?: id,
+            ok = item.bool("ok") == true,
+            error = item.str("error"),
+            missingKey = item.bool("missingKey") == true,
+            meters = meters,
+        )
+    }.orEmpty()
+    return UsageSnapshot(items = items, fetchedAt = obj?.str("fetchedAt").orEmpty())
 }
 
 fun messageText(message: JsonObject): String {

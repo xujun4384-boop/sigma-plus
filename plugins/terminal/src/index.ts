@@ -1,4 +1,4 @@
-import type { Context, Disposable, JsonSchema, PluginRpcRegistry } from '@sigma-plus/core'
+import type { Context, Disposable, EventBus, JsonSchema, PluginRpcRegistry } from '@sigma-plus/core'
 
 /** 与 shell 服务的最小结构契约：只依赖行为，不依赖具体插件包。 */
 interface ShellService {
@@ -17,6 +17,7 @@ interface ShellService {
 type ShellEvent =
   | { type: 'start'; id: string; sessionId: string; origin: 'agent' | 'user'; command: string; cwd: string }
   | { type: 'output'; id: string; stream: 'stdout' | 'stderr'; text: string }
+  | { type: 'detach'; id: string }
   | { type: 'end'; id: string; exitCode: number | null; signal: string | null; aborted: boolean; killed: boolean }
 
 export interface TerminalSession {
@@ -30,6 +31,8 @@ export interface TerminalSession {
   startedAt: number
   endedAt?: number
   truncated: boolean
+  /** 等待窗口结束仍在运行：调用方已经交回控制权，它自己在后台跑。 */
+  background: boolean
 }
 
 interface TerminalRecord extends TerminalSession {
@@ -63,7 +66,7 @@ export const Config: JsonSchema = {
   },
 }
 
-export const inject = ['shell', 'rpc']
+export const inject = ['shell', 'rpc', 'events']
 
 const UI_SESSION_ID = 'terminal-ui'
 
@@ -73,6 +76,8 @@ const UI_SESSION_ID = 'terminal-ui'
  */
 export function apply(ctx: Context, config: { maxOutputChars?: number; maxSessions?: number }): void {
   const shell = ctx.require<ShellService>('shell')
+  // 界面监听的是内核事件服务；插件 Context 的内部总线与它不是同一个实例。
+  const bus = ctx.require<EventBus>('events')
   const maxOutputChars = config.maxOutputChars ?? 200_000
   const maxSessions = config.maxSessions ?? 40
   const records = new Map<string, TerminalRecord>()
@@ -101,6 +106,11 @@ export function apply(ctx: Context, config: { maxOutputChars?: number; maxSessio
     return { ...session }
   }
 
+  /** 会话状态变化：界面据此增量刷新，不需要轮询。 */
+  const notify = (record: TerminalRecord): void => {
+    bus.emit('terminal/changed', { session: toSession(record) })
+  }
+
   const unsubscribe = shell.subscribe((event) => {
     if (event.type === 'start') {
       const record: TerminalRecord = {
@@ -113,11 +123,13 @@ export function apply(ctx: Context, config: { maxOutputChars?: number; maxSessio
         exitCode: null,
         startedAt: Date.now(),
         truncated: false,
+        background: false,
         output: '',
       }
       records.set(event.id, record)
       order.push(event.id)
       prune()
+      notify(record)
       return
     }
     const record = records.get(event.id)
@@ -126,10 +138,17 @@ export function apply(ctx: Context, config: { maxOutputChars?: number; maxSessio
       push(record, event.text)
       return
     }
+    if (event.type === 'detach') {
+      if (record.background) return
+      record.background = true
+      notify(record)
+      return
+    }
     record.exitCode = event.exitCode
     record.status = event.exitCode === null || event.exitCode !== 0 ? 'failed' : 'done'
     if (event.aborted || event.killed) record.status = 'failed'
     record.endedAt = Date.now()
+    notify(record)
   })
   ctx.effect(() => unsubscribe)
 

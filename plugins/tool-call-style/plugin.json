@@ -1,0 +1,10 @@
+{
+  "id": "tool-call-style",
+  "name": "工具调用规范",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "在系统提示里说明工具调用节奏：相互独立的操作应并行发起，一次回复可以携带多个工具调用",
+  "entry": "./src/index.ts",
+  "inject": ["prompt"]
+}

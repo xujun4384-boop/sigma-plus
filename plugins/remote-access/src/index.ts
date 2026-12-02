@@ -586,6 +586,8 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
         return rpc.invoke('tool-deliver', 'read', params ?? {}, ctx)
       case METHOD.filesUpload:
         return uploadAttachment(paths, params)
+      case METHOD.usageSnapshot:
+        return usageSnapshot(rpc, ctx)
       default:
         throw new RemoteError(ERROR_CODE.unknownMethod, `未知方法: ${method}`)
     }
@@ -625,6 +627,7 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
   register(METHOD.questionsList, '列出等待中的提问')
   register(METHOD.questionsAnswer, '回答一次提问')
   register(METHOD.filesUpload, '接收手机端上传的附件（分块 base64）')
+  register(METHOD.usageSnapshot, '读取厂商余额 / 配额快照')
 
   ctx.effect(() => () => {
     void stopServer()
@@ -1032,6 +1035,18 @@ async function settingsSnapshot(
   }
 
   return { tools, skills, mcp }
+}
+
+/** 把 provider-usage 插件的余额 / 配额结果透传给手机端。 */
+async function usageSnapshot(rpc: PluginRpcRegistry, ctx: Context): Promise<unknown> {
+  try {
+    // provider-usage 的操作名是 query；refresh 交给它自己的缓存策略决定。
+    const result = await rpc.invoke('provider-usage', 'query', {}, ctx)
+    return result ?? { items: [], fetchedAt: new Date().toISOString() }
+  } catch {
+    // provider-usage 插件未安装或未启用时返回空清单，手机端显示「暂无数据」。
+    return { items: [], fetchedAt: new Date().toISOString() }
+  }
 }
 
 function sessionMeta(events: readonly SessionEvent[]): Record<string, unknown> | undefined {

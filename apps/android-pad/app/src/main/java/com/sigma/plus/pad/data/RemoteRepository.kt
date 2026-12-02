@@ -63,6 +63,13 @@ class RemoteRepository(
     private val _settingsLoading = MutableStateFlow(false)
     val settingsLoading: StateFlow<Boolean> = _settingsLoading.asStateFlow()
 
+    /** 厂商用量：余额 / 配额，与电脑端 ui-usage 面板同一份数据。 */
+    private val _usage = MutableStateFlow<UsageSnapshot?>(null)
+    val usage: StateFlow<UsageSnapshot?> = _usage.asStateFlow()
+
+    private val _usageLoading = MutableStateFlow(false)
+    val usageLoading: StateFlow<Boolean> = _usageLoading.asStateFlow()
+
     /** 定时任务：与电脑端同一份数据，手机只做展示与增删改。 */
     private val _schedule = MutableStateFlow<List<ScheduleTask>>(emptyList())
     val schedule: StateFlow<List<ScheduleTask>> = _schedule.asStateFlow()
@@ -225,6 +232,7 @@ class RemoteRepository(
         _chat.value = ChatState()
         _workspace.value = null
         _settings.value = null
+        _usage.value = null
         _approvals.value = emptyList()
         _questions.value = emptyList()
         _activeRuns.value = emptyList()
@@ -634,6 +642,21 @@ class RemoteRepository(
             _settings.value = snapshot
         } finally {
             _settingsLoading.value = false
+        }
+    }
+
+    /** 厂商用量快照；打开用量页或点刷新时调用。 */
+    suspend fun loadUsage() {
+        if (_usageLoading.value) return
+        _usageLoading.value = true
+        try {
+            val snapshot = parseUsageSnapshot(client.rpc(Methods.USAGE_SNAPSHOT) as? JsonObject)
+            _usage.value = snapshot
+        } catch (error: Exception) {
+            // 电脑端未升级（没有 usage.snapshot）或查询失败：保留旧数据并提示，不让异常冒泡崩溃。
+            _error.value = error.message ?: "读取用量失败"
+        } finally {
+            _usageLoading.value = false
         }
     }
 

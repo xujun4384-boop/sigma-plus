@@ -171,6 +171,7 @@ export const METHOD = {
   artifactsList: 'artifacts.list',
   artifactsRead: 'artifacts.read',
   filesUpload: 'files.upload',
+  usageSnapshot: 'usage.snapshot',
 } as const
 
 export interface ActiveRunInfo {

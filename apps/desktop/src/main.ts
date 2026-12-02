@@ -146,6 +146,8 @@ let questionOffs: Array<{ dispose(): void }> = []
 let remoteAgentOff: { dispose(): void } | undefined
 /** 定时任务投递事件的订阅；内核重建时整体替换。 */
 let scheduleOffs: Array<{ dispose(): void }> = []
+/** 终端会话状态事件：前端据此推送刷新，不再轮询。 */
+let terminalOff: { dispose(): void } | undefined
 let mainWindow: BrowserWindow | null = null
 /** 启动动画窗口：正式启动时盖在主界面前面，播完交叉淡出。 */
 let splashWindow: BrowserWindow | null = null
@@ -1004,6 +1006,8 @@ function registerIpc(): void {
       reasoning?: unknown
       sessionId?: unknown
       images?: unknown
+      system?: unknown
+      includeTools?: unknown
     } | undefined
     const runId = typeof data?.runId === 'string' ? data.runId : ''
     const prompt = typeof data?.prompt === 'string' ? data.prompt : ''
@@ -1013,6 +1017,10 @@ function registerIpc(): void {
     const model = typeof data?.model === 'string' ? data.model : ''
     const reasoning = typeof data?.reasoning === 'string' ? data.reasoning : ''
     const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : ''
+    const system = typeof data?.system === 'string' ? data.system : ''
+    const includeTools = Array.isArray(data?.includeTools)
+      ? data.includeTools.filter((item): item is string => typeof item === 'string')
+      : undefined
     const images = normalizeRunImages(data?.images)
 
     const agent = kernel.ctx.get<Agent>('agent')
@@ -1033,6 +1041,8 @@ function registerIpc(): void {
         ...(provider ? { provider } : {}),
         ...(model ? { model } : {}),
         ...(reasoning ? { reasoning } : {}),
+        ...(system ? { system } : {}),
+        ...(includeTools !== undefined ? { includeTools } : {}),
         ...(images.length > 0 ? { images } : {}),
         onEvent: (event) => {
           mainWindow?.webContents.send('sigma:agent:event', { runId, event })
@@ -1503,6 +1513,8 @@ async function reloadKernel(): Promise<boolean> {
   runs.clear()
   remoteAgentOff?.dispose()
   remoteAgentOff = undefined
+  terminalOff?.dispose()
+  terminalOff = undefined
   try {
     await kernel?.dispose()
     kernel = undefined
@@ -1667,6 +1679,7 @@ async function startKernel(): Promise<void> {
   bindMarketEvents()
   bindQuestionEvents()
   bindScheduleEvents()
+  bindTerminalEvents()
   await bindRemoteAgentEvents()
   syncWorkspace()
   console.log(`内核工具: ${kernel.tools.list().map((tool) => tool.name).join(', ') || '(无)'}`)
@@ -1708,6 +1721,16 @@ function bindScheduleEvents(): void {
   }
   scheduleOffs.push(kernel.events.on('schedule/delivering', forward))
   scheduleOffs.push(kernel.events.on('schedule/delivered', forward))
+}
+
+/** 终端会话状态变化后推给界面：聊天区据此增量更新，不再靠轮询。 */
+function bindTerminalEvents(): void {
+  terminalOff?.dispose()
+  terminalOff = undefined
+  if (!kernel) return
+  terminalOff = kernel.events.on('terminal/changed', (payload) => {
+    mainWindow?.webContents.send('sigma:terminal:changed', payload)
+  })
 }
 
 /** 把工具提问转发给界面；内核重建后重新绑定。 */
@@ -2351,5 +2374,7 @@ app.on('before-quit', () => {
   marketOffs = []
   for (const off of questionOffs) off.dispose()
   questionOffs = []
+  terminalOff?.dispose()
+  terminalOff = undefined
   void kernel?.dispose()
 })

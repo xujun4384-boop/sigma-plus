@@ -88,6 +88,7 @@ export class UiRenderer {
   #render(): void {
     this.#disposeContributions()
     this.#renderLayouts()
+    this.#renderOverlays()
 
     const containers = this.#layoutHost.querySelectorAll<HTMLElement>('[data-ui-slot]')
     for (const container of containers) {
@@ -146,6 +147,35 @@ export class UiRenderer {
         ?? entries[0]?.contribution.id
         ?? ''
       select(initial)
+    }
+  }
+
+  /**
+   * 浮层：渲染到布局根节点下的 .ui-overlay 层。
+   * 这一层覆盖整个布局区，所以浮层里的元素可以跨栏位拖动；
+   * 放在插槽里则会被栏位容器裁掉。
+   */
+  #renderOverlays(): void {
+    const overlays = this.#registry.overlays()
+    if (overlays.length === 0) return
+
+    const host = document.createElement('div')
+    host.className = 'ui-overlay-layer'
+    host.dataset.uiOverlayLayer = 'true'
+    this.#layoutHost.append(host)
+
+    for (const contribution of overlays) {
+      const wrapper = document.createElement('div')
+      wrapper.className = 'ui-overlay'
+      wrapper.dataset.contributionId = contribution.id
+      host.append(wrapper)
+      try {
+        const cleanup = contribution.render(wrapper, this.#context)
+        if (typeof cleanup === 'function') this.#cleanups.push(cleanup)
+      } catch (error) {
+        wrapper.classList.add('ui-overlay-error')
+        wrapper.textContent = `浮层加载失败: ${error instanceof Error ? error.message : String(error)}`
+      }
     }
   }
 

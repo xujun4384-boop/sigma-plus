@@ -338,12 +338,74 @@ const STYLE = `
   font-size: 11px;
 }
 .chat-tool-section.is-error .chat-tool-section-label { color: #e8463a; }
+
+/* ── 工具分组：一条分类摘要 + 当前动作，展开后才是逐条明细 ── */
+.chat-tool-group > summary {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  height: auto;
+  padding: 1px 0;
+}
+.chat-tool-group > summary::-webkit-details-marker { display: none; }
+.chat-tool-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+}
+.chat-tool-group-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+.chat-tool-group[open] .chat-tool-group-text,
+.chat-tool-group:hover .chat-tool-group-text { color: var(--text); }
+/* 当前正在执行的那一条：分组行下面单独一行，结束即消失 */
+.chat-tool-running {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  padding-left: 20px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+.chat-tool-running[hidden] { display: none; }
+.chat-tool-running::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand);
+  animation: chat-tool-blink 1.1s ease-in-out infinite;
+}
+@keyframes chat-tool-blink {
+  0%, 100% { opacity: .35; }
+  50% { opacity: 1; }
+}
+.chat-tool-running-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-tool-running::before { animation: none; }
+}
+.chat-tool-group-list { display: flex; flex-direction: column; }
 /* 过程旁白：模型在两次工具调用之间说的话，和工具行区分开 */
 .chat-narration {
   margin: 2px 0;
   padding: 2px 0 2px 10px;
   border-left: 2px solid var(--border);
-  color: var(--text-muted);
+  color: var(--text);
   font-size: 13px;
   line-height: 21px;
 }
@@ -474,7 +536,8 @@ const STYLE = `
 .md th:first-child, .md td:first-child { padding-left: 0; }
 .md th:last-child, .md td:last-child { padding-right: 0; }
 .md img { max-width: 100%; height: auto; border-radius: 10px; }
-.chat-reasoning .md { font-size: 13px; line-height: 20px; }
+/* 思考正文用正常文字色；摘要行保持弱化，作为折叠入口 */
+.chat-reasoning .md { font-size: 13px; line-height: 20px; color: var(--text); }
 .chat-reasoning .md p { margin: 8px 0; }
 .chat-reasoning .md ul, .chat-reasoning .md ol { margin: 8px 0; }
 .chat-reasoning .md pre code { font-size: 12px; padding: 10px 12px; }
@@ -855,6 +918,18 @@ const TOOL_ACTIONS: Record<ToolKind, string> = {
   generic: 'TOOL',
 }
 
+/** 分组摘要与「正在…」文案里的动词，按类别给，不针对具体工具名。 */
+const TOOL_VERBS: Record<ToolKind, string> = {
+  read: '读取',
+  edit: '编辑',
+  write: '写入',
+  shell: '执行',
+  search: '搜索',
+  todo: '更新待办',
+  skill: '加载技能',
+  generic: '调用',
+}
+
 const CHECK_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"'
   + ' stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
   + '<path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'
@@ -1111,6 +1186,18 @@ const plugin: UiPluginDefinition = {
       const modelSelect = element('select', 'chat-select')
       modelSelect.dataset.chatControl = 'model'
       modelSelect.title = '模型'
+      /** 运行模式：Agent 用默认工具集，Creator 开放插件管理与文件写权限 */
+      const modeSelect = element('select', 'chat-select')
+      modeSelect.dataset.chatControl = 'mode'
+      modeSelect.title = '运行模式'
+      const agentOption = document.createElement('option')
+      agentOption.value = 'agent'
+      agentOption.textContent = 'Agent'
+      const creatorOption = document.createElement('option')
+      creatorOption.value = 'creator'
+      creatorOption.textContent = 'Creator'
+      modeSelect.append(agentOption, creatorOption)
+      modeSelect.value = 'agent'
       const reasoningSelect = element('select', 'chat-select')
       reasoningSelect.dataset.chatControl = 'reasoning'
       reasoningSelect.title = '思考档位'
@@ -1130,7 +1217,7 @@ const plugin: UiPluginDefinition = {
       actions.append(stop, send)
       // 输入区扩展位：语音输入等插件把自己的按钮挂在这里。
       const composerExtras = element('div', 'chat-composer-extras')
-      bar.append(providerSelect, modelSelect, reasoningSelect, newSession, composerExtras, actions)
+      bar.append(providerSelect, modelSelect, modeSelect, reasoningSelect, newSession, composerExtras, actions)
       card.append(attachRail, input, bar)
       const status = element('div', 'chat-status')
       form.append(running, todoLine, shellLine, card, status)
@@ -1552,6 +1639,7 @@ const plugin: UiPluginDefinition = {
         turn.meta.textContent = `${turn.calls} 次调用${seconds > 0 ? ` · ${seconds}s` : ''}`
         turn.details.open = false
         currentTurn = null
+        resetToolGroup()
         updateActiveTurn()
         emitTurnStats(turn)
       }
@@ -1662,6 +1750,7 @@ const plugin: UiPluginDefinition = {
         hideHero()
         const row = element('div', className)
         turn.response.append(row)
+        resetToolGroup()
         return row
       }
 
@@ -1737,6 +1826,8 @@ const plugin: UiPluginDefinition = {
         row.append(body)
         if (text) renderMarkdown(body, text)
         appendProcess(row)
+        // 旁白把过程切成两段：后面的工具调用另起一组。
+        resetToolGroup()
         return body
       }
 
@@ -1746,6 +1837,7 @@ const plugin: UiPluginDefinition = {
         if (!row) return
         row.className = 'chat-msg chat-process chat-narration'
         appendProcess(row)
+        resetToolGroup()
       }
 
       const createReasoning = (): { details: HTMLDetailsElement; body: HTMLElement; preview: HTMLElement } => {
@@ -1758,7 +1850,11 @@ const plugin: UiPluginDefinition = {
         summary.append(chevron(), title, preview)
         const body = element('div', 'chat-expand-body md')
         details.append(summary, body)
-        appendProcess(details)
+        // 思考并进当前分组：摘要里出现「思考」，正文跟着工具明细一起折叠。
+        const group = ensureToolGroup()
+        group.reasoning += 1
+        group.list.append(details)
+        refreshToolGroup(group)
         return { details, body, preview }
       }
 
@@ -1776,8 +1872,25 @@ const plugin: UiPluginDefinition = {
         state: HTMLElement
         body: HTMLElement
         name: string
+        kind: ToolKind
+        /** 运行文案用的短名称：文件名 / 命令 / 搜索词 / 技能名。 */
+        label: string
+        /** 文件类工具的真实路径，用于摘要里按文件去重。 */
+        path?: string
         settled: boolean
+        isError: boolean
         changes: TurnChange[]
+        group?: ToolGroupView
+      }
+      /** 一组连续的工具调用：摘要行 + 当前动作 + 逐条明细。 */
+      interface ToolGroupView {
+        summaryText: HTMLElement
+        runningLine: HTMLElement
+        runningText: HTMLElement
+        list: HTMLElement
+        rows: ToolRowView[]
+        /** 并入本组的思考段数：摘要里显示「思考」，正文藏在展开体里。 */
+        reasoning: number
       }
       /** 工具条目：所有工具统一成「动作标签 + 名称 + 路径」，和文件改动列表同一种结构。 */
       interface ToolEntry {
@@ -1792,6 +1905,10 @@ const plugin: UiPluginDefinition = {
       }
       const toolRows = new Map<string, ToolRowView>()
       const toolRowList: ToolRowView[] = []
+      /** 当前正在累积的分组；遇到旁白、报错或换轮就断开。 */
+      let activeToolGroup: ToolGroupView | null = null
+      /** 思考正文还在流式输出：分组摘要下的当前动作显示「正在思考…」。 */
+      let reasoningStreaming = false
 
       const toolSection = (labelText: string, content: string, isError = false): HTMLElement => {
         const section = element('div', 'chat-tool-section')
@@ -1871,6 +1988,87 @@ const plugin: UiPluginDefinition = {
         return [{ type: 'TOOL', name: name || '工具' }]
       }
 
+      /** 「思考 · 写入 1 个文件 · 编辑 2 个文件 · 读取 5 个文件 · 搜索 3 次」：文件类按路径去重，其余按次数。 */
+      const summariseToolRows = (rows: readonly ToolRowView[], reasoning: number): string => {
+        const done = rows.filter((row) => row.settled)
+        const files = new Map<ToolKind, Set<string>>()
+        const calls = new Map<ToolKind, number>()
+        for (const row of done) {
+          if (row.kind === 'read' || row.kind === 'edit' || row.kind === 'write') {
+            const set = files.get(row.kind) ?? new Set<string>()
+            set.add(row.path ?? row.label)
+            files.set(row.kind, set)
+            continue
+          }
+          calls.set(row.kind, (calls.get(row.kind) ?? 0) + 1)
+        }
+        const parts: string[] = []
+        if (reasoning > 0) parts.push(reasoning === 1 ? '思考' : `思考 ${reasoning} 段`)
+        for (const kind of ['write', 'edit', 'read'] as const) {
+          const count = files.get(kind)?.size ?? 0
+          if (count > 0) parts.push(`${TOOL_VERBS[kind]} ${count} 个文件`)
+        }
+        for (const kind of ['search', 'shell', 'skill', 'todo', 'generic'] as const) {
+          const count = calls.get(kind) ?? 0
+          if (count === 0) continue
+          if (kind === 'shell') parts.push(`执行 ${count} 条命令`)
+          else if (kind === 'search') parts.push(`搜索 ${count} 次`)
+          else if (kind === 'skill') parts.push(`加载 ${count} 个技能`)
+          else if (kind === 'todo') parts.push(`更新待办 ${count} 次`)
+          else parts.push(`调用 ${count} 个工具`)
+        }
+        const failed = done.filter((row) => row.isError).length
+        if (failed > 0) parts.push(`失败 ${failed} 次`)
+        return parts.join(' · ')
+      }
+
+      const refreshToolGroup = (group: ToolGroupView): void => {
+        group.summaryText.textContent = summariseToolRows(group.rows, group.reasoning) || '处理中…'
+        const running = [...group.rows].reverse().find((row) => !row.settled)
+        group.runningLine.hidden = running === undefined && !reasoningStreaming
+        group.runningText.textContent = running === undefined
+          ? (reasoningStreaming ? '正在思考…' : '')
+          : `正在${TOOL_VERBS[running.kind]} ${compact(running.label, 60)}`
+      }
+
+      const createToolGroup = (): ToolGroupView => {
+        const details = document.createElement('details')
+        details.className = 'chat-msg chat-process chat-tool-group'
+        const summary = document.createElement('summary')
+        const head = element('div', 'chat-tool-group-head')
+        const summaryText = element('span', 'chat-tool-group-text')
+        summaryText.textContent = '处理中…'
+        head.append(summaryText, chevron())
+        const runningLine = element('div', 'chat-tool-running')
+        runningLine.hidden = true
+        const runningText = element('span', 'chat-tool-running-text')
+        runningLine.append(runningText)
+        summary.append(head, runningLine)
+        const list = element('div', 'chat-expand-body chat-tool-group-list')
+        details.append(summary, list)
+        appendProcess(details)
+        return { summaryText, runningLine, runningText, list, rows: [], reasoning: 0 }
+      }
+
+      const ensureToolGroup = (): ToolGroupView => {
+        if (activeToolGroup === null) activeToolGroup = createToolGroup()
+        return activeToolGroup
+      }
+
+      /** 把工具行挂进当前分组：明细藏进折叠体，摘要行与当前动作留在外面。 */
+      const registerToolRow = (row: ToolRowView): void => {
+        const group = ensureToolGroup()
+        row.group = group
+        group.rows.push(row)
+        group.list.append(row.details)
+        refreshToolGroup(group)
+      }
+
+      /** 旁白、思考、报错或换轮之后，下一次工具调用重新开一组。 */
+      const resetToolGroup = (): void => {
+        activeToolGroup = null
+      }
+
       const createToolRow = (
         name: string,
         rawArguments: string | undefined,
@@ -1882,7 +2080,8 @@ const plugin: UiPluginDefinition = {
         const summary = document.createElement('summary')
         const head = element('div', 'chat-tool-head')
         const rows = element('div', 'chat-tool-files')
-        for (const entry of toolEntries(name, parseArguments(rawArguments))) appendToolEntry(rows, entry)
+        const entries = toolEntries(name, parseArguments(rawArguments))
+        for (const entry of entries) appendToolEntry(rows, entry)
         const state = element('span', 'chat-tool-state')
         head.append(rows, state, chevron())
         summary.append(head)
@@ -1894,7 +2093,6 @@ const plugin: UiPluginDefinition = {
         extra.hidden = true
         body.append(extra)
         details.append(summary, body)
-        appendProcess(details)
 
         if (callId) {
           context.events.emit('chat/tool/row', {
@@ -1905,7 +2103,21 @@ const plugin: UiPluginDefinition = {
           })
         }
 
-        return { details, rows, state, body, name, settled: false, changes: [] }
+        const kind = toolKindOf(name)
+        const primary = entries[0]
+        return {
+          details,
+          rows,
+          state,
+          body,
+          name,
+          kind,
+          label: primary?.name ?? name,
+          ...(primary?.path === undefined ? {} : { path: primary.path }),
+          settled: false,
+          isError: false,
+          changes: [],
+        }
       }
 
       /** 已编辑/已写入的文件：沿用同一条目结构，额外带增删行数。 */
@@ -1957,6 +2169,7 @@ const plugin: UiPluginDefinition = {
 
       const settleToolRow = (row: ToolRowView, content: string, isError: boolean): void => {
         row.settled = true
+        row.isError = isError
         row.details.classList.remove('is-running')
         row.details.classList.toggle('is-error', isError)
         row.state.innerHTML = isError ? CROSS_ICON : CHECK_ICON
@@ -1965,12 +2178,14 @@ const plugin: UiPluginDefinition = {
         const previous = row.body.querySelector('.chat-tool-result-section')
         if (previous) previous.replaceWith(section)
         else row.body.append(section)
+        if (row.group) refreshToolGroup(row.group)
       }
 
       const appendToolCall = (name: string, rawArguments: string | undefined, callId?: string): void => {
         const row = createToolRow(name, rawArguments, true, callId)
         toolRowList.push(row)
         if (callId) toolRows.set(callId, row)
+        registerToolRow(row)
         scrollToBottom()
       }
 
@@ -1997,6 +2212,7 @@ const plugin: UiPluginDefinition = {
           row = createToolRow(name || '工具', undefined, false, callId)
           toolRowList.push(row)
           if (callId) toolRows.set(callId, row)
+          registerToolRow(row)
         }
         settleToolRow(row, content, isError)
         if (details !== undefined) attachToolChanges(row, details)
@@ -2056,6 +2272,10 @@ const plugin: UiPluginDefinition = {
         streamTextRaw = ''
         streamReasoning = null
         streamReasoningRaw = ''
+        if (reasoningStreaming) {
+          reasoningStreaming = false
+          if (activeToolGroup) refreshToolGroup(activeToolGroup)
+        }
       }
 
       /** 清空对话并把空状态放回去，历史回放和新会话共用。 */
@@ -2066,6 +2286,7 @@ const plugin: UiPluginDefinition = {
         currentTurn = null
         toolRows.clear()
         toolRowList.length = 0
+        resetToolGroup()
         rail.replaceChildren()
         rail.hidden = true
         resetStream()
@@ -2081,7 +2302,10 @@ const plugin: UiPluginDefinition = {
       }
 
       const ensureStreamReasoning = (): { body: HTMLElement; preview: HTMLElement } => {
-        if (!streamReasoning) streamReasoning = createReasoning()
+        if (!streamReasoning) {
+          reasoningStreaming = true
+          streamReasoning = createReasoning()
+        }
         return streamReasoning
       }
 
@@ -2160,6 +2384,17 @@ const plugin: UiPluginDefinition = {
 
       // ── 模型选择：先选厂商，再选该厂商下的模型 ──
       let models: UiModelInfo[] = []
+      /** Creator 模式的系统提示词：告诉模型可以安装插件来扩展自己。 */
+      const CREATOR_SYSTEM_PROMPT = [
+        '当前是 Creator 模式。你可以通过安装新插件来扩展自己的能力。',
+        '使用 plugin_manager 工具可以列出、安装、启用、禁用当前 profile 的插件。',
+        '安装插件时，先把插件文件（plugin.json + src/index.ts）写到工作区的一个目录，',
+        '然后调用 plugin_manager install <目录绝对路径> 安装。',
+        '安装后新插件在下次会话生效；当前会话仍使用旧工具集。',
+        '写插件时参考现有插件的结构：plugin.json 声明 id、name、entry、inject；',
+        'src/index.ts 导出 apply(ctx) 函数，通过 ctx.require 获取服务并注册工具。',
+        'UI 插件用 UiPluginDefinition 定义界面，内核插件用 Context + tools.register 注册工具。',
+      ].join('\n')
       /** 各模型上次选择的思考档位：provider/model → effort，切换模型时原样恢复。 */
       let reasoningMemory: Record<string, string> = {}
       /** 各厂商上次选中的模型；切到别的厂商再切回来时回到原来的模型。 */
@@ -2580,16 +2815,19 @@ const plugin: UiPluginDefinition = {
         void refreshTodo()
       }, 1200)
 
-      // ── 当前会话的运行中终端：列表与终止都按 sessionId 限制，不影响其它会话 ──
+      // ── 当前会话里模型留在后台跑的终端：列表与终止都按 sessionId 限制 ──
       interface ShellProcess {
         id: string
         sessionId?: string
         command: string
         cwd: string
+        origin?: 'agent' | 'user'
         status: 'running' | 'done' | 'failed'
+        background?: boolean
       }
       let shellBusy = false
       let shellSignature = ''
+      let shellRefreshTimer: ReturnType<typeof setTimeout> | undefined
       const killingShells = new Set<string>()
 
       const renderShells = (processes: readonly ShellProcess[]): void => {
@@ -2606,7 +2844,7 @@ const plugin: UiPluginDefinition = {
         } else if (previousCount <= 2 && processes.length > 2) {
           shellLine.open = false
         }
-        shellTitle.textContent = `运行中终端 ${processes.length} 个`
+        shellTitle.textContent = `后台终端 ${processes.length} 个`
         shellList.replaceChildren()
         for (const process of processes) {
           const item = element('div', 'chat-shell-item')
@@ -2655,17 +2893,35 @@ const plugin: UiPluginDefinition = {
         try {
           const sessions = await bridge.invokePlugin('terminal', 'list') as ShellProcess[]
           if (sessionId !== id) return
-          renderShells(sessions.filter((process) => process.sessionId === id && process.status === 'running'))
+          // 只展示模型交回控制权后仍在后台跑的终端；普通前台命令由工具卡片呈现。
+          renderShells(sessions.filter((process) => (
+            process.sessionId === id
+            && process.status === 'running'
+            && process.origin === 'agent'
+            && process.background === true
+          )))
         } catch {
           if (sessionId === id) resetShells()
         } finally {
           shellBusy = false
         }
       }
-      const shellTimer = setInterval(() => {
-        if (document.hidden) return
-        void refreshShells()
-      }, 1000)
+      // 内核推送状态变化后才刷新；同一拍的 start/end 合并成一次，避免反复重绘。
+      const scheduleShellRefresh = (): void => {
+        if (shellRefreshTimer !== undefined) return
+        shellRefreshTimer = setTimeout(() => {
+          shellRefreshTimer = undefined
+          void refreshShells()
+        }, 80)
+      }
+      const offTerminal = bridge?.onTerminalChanged?.((payload) => {
+        if (payload.session.sessionId !== sessionId) return
+        scheduleShellRefresh()
+      })
+      // 内核重建会清空终端记录，收不到结束事件，这里主动对齐一次。
+      const offKernel = bridge?.onKernelChange?.(() => {
+        scheduleShellRefresh()
+      })
 
       const sync = (): void => {
         send.disabled = runningState || !bridge?.runAgent
@@ -2673,6 +2929,7 @@ const plugin: UiPluginDefinition = {
         input.disabled = runningState || !bridge?.runAgent
         modelSelect.disabled = runningState || models.length === 0
         providerSelect.disabled = runningState || providers().length === 0
+        modeSelect.disabled = runningState
         reasoningSelect.disabled = runningState || reasoningSelect.hidden
         newSession.disabled = runningState
         status.textContent = bridge?.runAgent
@@ -2833,6 +3090,8 @@ const plugin: UiPluginDefinition = {
       const emitComposerReady = (): void => {
         context.events.emit('chat/composer/ready', {
           container: composerExtras,
+          // 输入框本体：需要贴着输入区摆放的插件（如吉祥物）用它做参照。
+          input,
           insertText: insertComposerText,
           getText: () => input.value,
           setText: (text: string) => {
@@ -2905,11 +3164,14 @@ const plugin: UiPluginDefinition = {
         const currentRun = runId
         const model = selectedModel()
         const reasoning = reasoningSelect.hidden ? '' : reasoningSelect.value
+        const creator = modeSelect.value === 'creator'
+        // Creator 模式：开放插件管理与全部工具，并告诉模型可以自我扩展
         const options = {
           ...(model ? { provider: model.provider, model: model.id } : {}),
           ...(reasoning ? { reasoning } : {}),
           ...(sessionId ? { sessionId } : {}),
           ...(images.length > 0 ? { images } : {}),
+          ...(creator ? { system: CREATOR_SYSTEM_PROMPT } : {}),
         }
         void bridge.runAgent(currentRun, outgoing, options)
           .then((result) => {
@@ -2987,7 +3249,9 @@ const plugin: UiPluginDefinition = {
         context.events.emit('chat/composer/closed', {})
         offComposerProbe()
         clearInterval(todoTimer)
-        clearInterval(shellTimer)
+        if (shellRefreshTimer !== undefined) clearTimeout(shellRefreshTimer)
+        offTerminal?.()
+        offKernel?.()
         offEvents?.()
         offDelta?.()
         offStream?.()

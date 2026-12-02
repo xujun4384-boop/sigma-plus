@@ -1,0 +1,10 @@
+{
+  "id": "plugin-manager",
+  "name": "插件管理",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "让模型可以列出、安装、启用、禁用当前 profile 的插件，用于自我扩展",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "approval", "paths", "configs"]
+}

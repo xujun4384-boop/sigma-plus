@@ -31,7 +31,8 @@
     "rpc:schedule:edit",
     "rpc:schedule:run",
     "rpc:tool-deliver:list",
-    "rpc:tool-deliver:read"
+    "rpc:tool-deliver:read",
+    "rpc:provider-usage:query"
   ],
   "configSchema": {
     "type": "object",

@@ -80,6 +80,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val workspaceLoading = repository.workspaceLoading
     val settings = repository.settings
     val settingsLoading = repository.settingsLoading
+    val usage = repository.usage
+    val usageLoading = repository.usageLoading
     val schedule = repository.schedule
     val scheduleLoading = repository.scheduleLoading
     val artifacts = repository.artifacts
@@ -269,6 +271,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun refreshSettings() {
         repository.loadSettings()
+    }
+
+    suspend fun refreshUsage() {
+        repository.loadUsage()
     }
 
     suspend fun refreshSchedule() {

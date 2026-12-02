@@ -311,6 +311,27 @@ export interface UiFsChange {
   paths: string[]
 }
 
+/** 终端会话：由内核 terminal 插件维护，界面只读展示。 */
+export interface UiTerminalSession {
+  id: string
+  sessionId: string
+  command: string
+  cwd: string
+  origin: 'agent' | 'user'
+  status: 'running' | 'done' | 'failed'
+  exitCode: number | null
+  startedAt: number
+  endedAt?: number
+  truncated: boolean
+  /** 等待窗口结束仍在运行：调用方已经交回控制权，它自己在后台跑。 */
+  background: boolean
+}
+
+/** 终端会话状态变化（开始 / 转入后台 / 结束）。 */
+export interface UiTerminalChange {
+  session: UiTerminalSession
+}
+
 export interface UiHostBridge {
   listTools(): Promise<UiToolSummary[]>
   invokePlugin(pluginId: string, operation: string, payload?: unknown): Promise<unknown>
@@ -393,6 +414,8 @@ export interface UiHostBridge {
   onKernelChange?(listener: () => void): UiCleanup
   /** 会话被宿主追加了新回合（如迟到回答）：界面据此重读该会话。 */
   onSessionUpdated?(listener: (payload: { id: string }) => void): UiCleanup
+  /** 终端会话状态变化：界面据此增量刷新运行中终端，不再轮询。 */
+  onTerminalChanged?(listener: (payload: UiTerminalChange) => void): UiCleanup
   /** 命令审批：需要用户确认时推送。 */
   approvals?: UiApprovalBridge
   /** 工具向用户提问：界面渲染表单并回传答案。 */
@@ -611,8 +634,11 @@ export interface UiContribution {
   slot: string
   order?: number
   title?: string
-  /** panel 渲染成标准卡片；none 直接注入容器，适合按钮等界面元素。 */
-  chrome?: 'panel' | 'none'
+  /**
+   * panel 渲染成标准卡片；none 直接注入容器，适合按钮等界面元素；
+   * overlay 渲染到浮层根节点，能跨栏位自由拖动，适合吉祥物这类全局浮层。
+   */
+  chrome?: 'panel' | 'none' | 'overlay'
   render(mount: HTMLElement, context: UiContext): void | UiCleanup
 }
 
@@ -754,6 +780,14 @@ export class SlotRegistry {
     return toDisposable(() => {
       for (const disposable of disposables.reverse()) disposable.dispose()
     })
+  }
+
+  /** 所有浮层贡献：渲染器把它们放进浮层根节点，跨栏位自由摆放。 */
+  overlays(): UiContribution[] {
+    return [...this.#contributions.values()]
+      .filter((item) => item.chrome === 'overlay')
+      .sort((left, right) => (left.order ?? 0) - (right.order ?? 0) || left.sequence - right.sequence)
+      .map(({ sequence: _sequence, ...contribution }) => contribution)
   }
 
   contributions(slot: string): UiContribution[] {

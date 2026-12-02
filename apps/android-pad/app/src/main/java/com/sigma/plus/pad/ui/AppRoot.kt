@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
@@ -67,6 +68,7 @@ private sealed interface Screen {
 private enum class HomeTab(val label: String, val icon: ImageVector) {
     Tasks("任务", Icons.Outlined.ChatBubbleOutline),
     Schedule("定时任务", Icons.Outlined.Schedule),
+    Usage("用量", Icons.Outlined.DataUsage),
     Workspace("工作区", Icons.Outlined.FolderOpen),
     Hosts("电脑", Icons.Outlined.Computer),
     Settings("设置", Icons.Outlined.Settings),
@@ -94,6 +96,8 @@ fun AppRoot(initialLink: String? = null, onPaired: () -> Unit = {}) {
     val workspaceLoading by vm.workspaceLoading.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val settingsLoading by vm.settingsLoading.collectAsStateWithLifecycle()
+    val usage by vm.usage.collectAsStateWithLifecycle()
+    val usageLoading by vm.usageLoading.collectAsStateWithLifecycle()
     val schedule by vm.schedule.collectAsStateWithLifecycle()
     val scheduleLoading by vm.scheduleLoading.collectAsStateWithLifecycle()
     val artifacts by vm.artifacts.collectAsStateWithLifecycle()
@@ -281,6 +285,12 @@ fun AppRoot(initialLink: String? = null, onPaired: () -> Unit = {}) {
                         onToggle = { id, active -> scope.launch { vm.setScheduleActive(id, active) } },
                         onRun = { id -> scope.launch { vm.runSchedule(id) } },
                         onDelete = { id -> scope.launch { vm.deleteSchedule(id) } },
+                    )
+                    HomeTab.Usage -> UsageScreen(
+                        usage = usage,
+                        loading = usageLoading,
+                        connection = connection,
+                        onRefresh = { scope.launch { vm.refreshUsage() } },
                     )
                     HomeTab.Hosts -> HostsScreen(
                         hosts = hosts,

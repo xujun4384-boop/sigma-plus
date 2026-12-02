@@ -95,6 +95,15 @@ contextBridge.exposeInMainWorld('sigma', {
     }
   },
 
+  /** 终端会话状态变化（开始 / 转入后台 / 结束）：推送式刷新，前端不再轮询。 */
+  onTerminalChanged: (listener: (payload: unknown) => void) => {
+    const handler = (_event: unknown, payload: unknown): void => listener(payload)
+    ipcRenderer.on('sigma:terminal:changed', handler)
+    return () => {
+      ipcRenderer.removeListener('sigma:terminal:changed', handler)
+    }
+  },
+
   /** 工作区（目标文件夹）变化：包括手机端远程切换，界面据此整体刷新。 */
   onWorkspaceChanged: (listener: (payload: unknown) => void) => {
     const handler = (_event: unknown, payload: unknown): void => listener(payload)

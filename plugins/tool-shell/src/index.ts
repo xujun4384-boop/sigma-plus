@@ -158,10 +158,12 @@ const MAX_TRACKED = 64
 
 export type ShellOrigin = 'agent' | 'user'
 
-/** 终端面板订阅的增量事件：开始、输出、结束。 */
+/** 终端面板订阅的增量事件：开始、输出、转入后台、结束。 */
 export type ShellEvent =
   | { type: 'start'; id: string; sessionId: string; origin: ShellOrigin; command: string; cwd: string }
   | { type: 'output'; id: string; stream: 'stdout' | 'stderr'; text: string }
+  /** 等待窗口结束但进程仍在运行：控制权已交回调用方，它从此在后台跑。 */
+  | { type: 'detach'; id: string }
   | { type: 'end'; id: string; exitCode: number | null; signal: NodeJS.Signals | null; aborted: boolean; killed: boolean }
 
 export interface ShellRunRequest {
@@ -420,6 +422,8 @@ export function createShellService(
     })
 
     const state = await shell.wait(clampWait(request.waitMs, settings), request.signal)
+    // 等待结束仍在跑，说明本次调用不会再等它：标记为后台进程。
+    if (state.running) emit({ type: 'detach', id: shell.id })
     const read = shell.read()
     if (state.spawnError !== undefined) {
       return { ok: false, content: `命令未能启动: ${state.spawnError}` }

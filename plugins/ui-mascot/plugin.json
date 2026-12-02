@@ -1,0 +1,10 @@
+{
+  "id": "ui-mascot",
+  "name": "吉祥物",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "会随任务状态变换表情的桌面吉祥物，可拖动摆放并记住位置",
+  "entry": "./src/index.ts",
+  "permissions": []
+}

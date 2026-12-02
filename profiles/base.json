@@ -50,6 +50,14 @@
       "path": "plugins/tool-ask-user"
     },
     {
+      "id": "tool-call-style",
+      "path": "plugins/tool-call-style"
+    },
+    {
+      "id": "plugin-manager",
+      "path": "plugins/plugin-manager"
+    },
+    {
       "id": "tool-fs",
       "path": "plugins/tool-fs"
     },

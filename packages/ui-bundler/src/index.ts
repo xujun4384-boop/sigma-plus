@@ -212,8 +212,22 @@ body {
   color: var(--text);
   font: 13px/20px "SF Pro Text", "PingFang SC", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
-#ui-root { height: 100vh; }
+#ui-root { height: 100vh; position: relative; }
 #ui-root > .ui-layout { height: 100%; }
+/* 浮层层：覆盖整个布局区，让浮层元素能跨栏位自由拖动。 */
+.ui-overlay-layer {
+  position: absolute;
+  inset: 0;
+  /* 压过所有普通面板（最高 1250），但让位给模态框（9000+）。 */
+  z-index: 2000;
+  pointer-events: none;
+}
+.ui-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.ui-overlay-error { color: #e8463a; padding: 8px; }
 .ui-layout-error { padding: 20px; color: #e8463a; }
 .ui-panel {
   background: var(--surface);
