@@ -33,6 +33,18 @@ hljs.registerLanguage('yaml', yaml)
 
 const marked = new Marked({ gfm: true, breaks: true })
 
+/** Creator 模式的系统提示词：远程端也通过同一常量复用，避免各端行为漂移。 */
+export const CREATOR_SYSTEM_PROMPT = [
+  '当前是 Creator 模式。你可以通过安装新插件来扩展自己的能力。',
+  '使用 plugin_manager 工具可以列出、安装、启用、禁用当前 profile 的插件。',
+  '安装插件时，先把插件文件（plugin.json + src/index.ts）写到工作区的一个目录，',
+  '然后调用 plugin_manager install <目录绝对路径> 安装。',
+  '安装后新插件在下次会话生效；当前会话仍使用旧工具集。',
+  '写插件时参考现有插件的结构：plugin.json 声明 id、name、entry、inject；',
+  'src/index.ts 导出 apply(ctx) 函数，通过 ctx.require 获取服务并注册工具。',
+  'UI 插件用 UiPluginDefinition 定义界面，内核插件用 Context + tools.register 注册工具。',
+].join('\n')
+
 /** dsh 的聊天阅读宽度：正文一栏居中，用户气泡靠右，工具/思考占用同一列。 */
 const STYLE = `
 .chat {
@@ -2384,17 +2396,6 @@ const plugin: UiPluginDefinition = {
 
       // ── 模型选择：先选厂商，再选该厂商下的模型 ──
       let models: UiModelInfo[] = []
-      /** Creator 模式的系统提示词：告诉模型可以安装插件来扩展自己。 */
-      const CREATOR_SYSTEM_PROMPT = [
-        '当前是 Creator 模式。你可以通过安装新插件来扩展自己的能力。',
-        '使用 plugin_manager 工具可以列出、安装、启用、禁用当前 profile 的插件。',
-        '安装插件时，先把插件文件（plugin.json + src/index.ts）写到工作区的一个目录，',
-        '然后调用 plugin_manager install <目录绝对路径> 安装。',
-        '安装后新插件在下次会话生效；当前会话仍使用旧工具集。',
-        '写插件时参考现有插件的结构：plugin.json 声明 id、name、entry、inject；',
-        'src/index.ts 导出 apply(ctx) 函数，通过 ctx.require 获取服务并注册工具。',
-        'UI 插件用 UiPluginDefinition 定义界面，内核插件用 Context + tools.register 注册工具。',
-      ].join('\n')
       /** 各模型上次选择的思考档位：provider/model → effort，切换模型时原样恢复。 */
       let reasoningMemory: Record<string, string> = {}
       /** 各厂商上次选中的模型；切到别的厂商再切回来时回到原来的模型。 */

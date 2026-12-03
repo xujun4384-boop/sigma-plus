@@ -48,6 +48,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
@@ -128,6 +129,8 @@ import com.sigma.plus.pad.data.ConnState
 import com.sigma.plus.pad.data.FileChange
 import com.sigma.plus.pad.data.ModelInfo
 import com.sigma.plus.pad.data.QuestionUi
+import com.sigma.plus.pad.data.RunSettings
+import com.sigma.plus.pad.data.reasoningLabel
 import com.sigma.plus.pad.data.ToolStatus
 import com.sigma.plus.pad.data.TurnUsage
 import com.sigma.plus.pad.data.toolTitle
@@ -144,6 +147,7 @@ fun ChatScreen(
     chat: ChatState,
     models: List<ModelInfo>,
     selectedModel: ModelInfo?,
+    runSettings: RunSettings,
     connection: ConnState,
     approvals: List<ApprovalUi>,
     questions: List<QuestionUi>,
@@ -158,6 +162,8 @@ fun ChatScreen(
     onSend: (String, List<PendingAttachment>) -> Unit,
     onCancel: () -> Unit,
     onSelectModel: (ModelInfo) -> Unit,
+    onSelectMode: (String) -> Unit,
+    onSelectReasoning: (String) -> Unit,
     onApproval: (String, Boolean) -> Unit,
     onQuestion: (QuestionUi, Map<String, Set<String>>, Map<String, String>) -> Unit,
     onDownload: (ArtifactInfo) -> Unit,
@@ -165,6 +171,8 @@ fun ChatScreen(
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     var modelSheet by remember { mutableStateOf(false) }
+    var modeSheet by remember { mutableStateOf(false) }
+    var reasoningSheet by remember { mutableStateOf(false) }
     var attachSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val context = LocalContext.current
@@ -251,6 +259,17 @@ fun ChatScreen(
                 },
                 onRemoveAttachment = { item -> attachments.removeAll { it.id == item.id } },
                 onModelClick = { modelSheet = true },
+                mode = runSettings.mode,
+                reasoning = runSettings.reasoning,
+                reasoningEfforts = selectedModel?.reasoningEfforts.orEmpty(),
+                onModeClick = {
+                    focusManager.clearFocus()
+                    modeSheet = true
+                },
+                onReasoningClick = {
+                    focusManager.clearFocus()
+                    reasoningSheet = true
+                },
                 onSend = {
                     val text = input.trim()
                     if (text.isEmpty() && attachments.isEmpty()) return@ChatInputBar
@@ -393,6 +412,31 @@ fun ChatScreen(
         }
     }
 
+    if (modeSheet) {
+        ModalBottomSheet(onDismissRequest = { modeSheet = false }) {
+            ModeChoiceSheet(
+                selectedMode = runSettings.mode,
+                onSelect = {
+                    onSelectMode(it)
+                    modeSheet = false
+                },
+            )
+        }
+    }
+
+    if (reasoningSheet) {
+        ModalBottomSheet(onDismissRequest = { reasoningSheet = false }) {
+            ReasoningChoiceSheet(
+                efforts = selectedModel?.reasoningEfforts.orEmpty(),
+                selected = runSettings.reasoning,
+                onSelect = {
+                    onSelectReasoning(it)
+                    reasoningSheet = false
+                },
+            )
+        }
+    }
+
     if (modelSheet) {
         // 两级选择：先选厂商，再选该厂商下的模型（与电脑端输入区一致）。
         var pickingProvider by remember { mutableStateOf<String?>(null) }
@@ -507,6 +551,95 @@ fun ChatScreen(
                 Spacer(Modifier.height(24.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun ModeChoiceSheet(selectedMode: String, onSelect: (String) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("运行模式", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        Text(
+            "每次发送时生效，与电脑端使用相同模式。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ModeChoice(
+            id = "agent",
+            title = "Agent",
+            detail = "使用默认工具集处理任务",
+            selected = selectedMode == "agent",
+            onSelect = onSelect,
+        )
+        ModeChoice(
+            id = "creator",
+            title = "Creator",
+            detail = "开放插件管理能力，让模型扩展自身",
+            selected = selectedMode == "creator",
+            onSelect = onSelect,
+        )
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun ModeChoice(id: String, title: String, detail: String, selected: Boolean, onSelect: (String) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onSelect(id) }
+            .padding(vertical = 14.dp, horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (selected) {
+            Icon(Icons.Outlined.CheckCircle, contentDescription = "已选择", tint = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun ReasoningChoiceSheet(efforts: List<String>, selected: String, onSelect: (String) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("思考档位", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        Text(
+            "档位来自当前模型，按模型记住上次选择。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (effort in listOf("") + efforts) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onSelect(effort) }
+                    .padding(vertical = 14.dp, horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    reasoningLabel(effort),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                if (selected == effort) {
+                    Icon(Icons.Outlined.CheckCircle, contentDescription = "已选择", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
     }
 }
 
@@ -725,6 +858,11 @@ private fun ChatInputBar(
     onAddClick: () -> Unit,
     onRemoveAttachment: (PendingAttachment) -> Unit,
     onModelClick: () -> Unit,
+    mode: String,
+    reasoning: String,
+    reasoningEfforts: List<String>,
+    onModeClick: () -> Unit,
+    onReasoningClick: () -> Unit,
     onSend: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -807,6 +945,26 @@ private fun ChatInputBar(
                         }
                     },
                 )
+                // 模式单独占一行：不与输入文本或发送按钮挤在一起，窄屏也不会叠字。
+                Spacer(Modifier.height(2.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    ModeChip(
+                        label = if (mode == "creator") "Creator" else "Agent",
+                        onClick = onModeClick,
+                        enabled = !running,
+                    )
+                    if (reasoningEfforts.isNotEmpty()) {
+                        ModeChip(
+                            label = reasoningLabel(reasoning),
+                            onClick = onReasoningClick,
+                            enabled = !running,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -901,6 +1059,39 @@ private fun ChatInputBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ModeChip(label: String, onClick: () -> Unit, enabled: Boolean) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Outlined.Psychology,
+            contentDescription = null,
+            tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            label,
+            fontSize = 12.sp,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            maxLines = 1,
+        )
+        Spacer(Modifier.width(2.dp))
+        Icon(
+            Icons.Outlined.UnfoldMore,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(13.dp),
+        )
     }
 }
 

@@ -96,6 +96,24 @@ class Prefs(context: Context) {
         get() = activeHost?.lastModel
         set(value) = updateActiveHost { it.copy(lastModel = value) }
 
+    /** 当前电脑的运行模式与每个模型的思考档位；旧安装没有这些键时回落为 Agent / 默认。 */
+    var lastMode: String
+        get() = prefs.getString(KEY_LAST_MODE, "agent") ?: "agent"
+        set(value) = prefs.edit().putString(KEY_LAST_MODE, value).apply()
+
+    fun reasoningFor(provider: String, model: String): String? =
+        prefs.getString("$KEY_REASONING_PREFIX${provider.encodeForPrefKey()}/${model.encodeForPrefKey()}", null)
+
+    fun setReasoningFor(provider: String, model: String, effort: String) {
+        prefs.edit().putString(
+            "$KEY_REASONING_PREFIX${provider.encodeForPrefKey()}/${model.encodeForPrefKey()}",
+            effort,
+        ).apply()
+    }
+
+    /** 厂商和模型 id 不参与业务解析，只编码成稳定的本机键名。 */
+    private fun String.encodeForPrefKey(): String = java.net.URLEncoder.encode(this, Charsets.UTF_8.name())
+
     /** 新增或更新一台电脑，并把它设为当前电脑。 */
     fun saveHost(host: PairedHost) {
         val list = hosts.toMutableList()
@@ -190,6 +208,8 @@ class Prefs(context: Context) {
         const val KEY_ACTIVE_HOST = "active_host"
         const val KEY_DEVICE_NAME = "device_name"
         const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_LAST_MODE = "last_run_mode"
+        const val KEY_REASONING_PREFIX = "reasoning_by_model/"
 
         // 旧版单配对键：迁移后不再写入。
         const val KEY_RELAY_URL = "relay_url"

@@ -82,6 +82,7 @@ fun AppRoot(initialLink: String? = null) {
     val sessionClosed by vm.sessionClosed.collectAsStateWithLifecycle()
     val models by vm.models.collectAsStateWithLifecycle()
     val selectedModel by vm.selectedModel.collectAsStateWithLifecycle()
+    val runSettings by vm.runSettings.collectAsStateWithLifecycle()
     val approvals by vm.approvals.collectAsStateWithLifecycle()
     val questions by vm.questions.collectAsStateWithLifecycle()
     val workspace by vm.workspace.collectAsStateWithLifecycle()
@@ -316,6 +317,7 @@ fun AppRoot(initialLink: String? = null) {
                     chat = chat,
                     models = models,
                     selectedModel = selectedModel,
+                    runSettings = runSettings,
                     connection = connection,
                     approvals = approvals,
                     questions = questions,
@@ -330,6 +332,8 @@ fun AppRoot(initialLink: String? = null) {
                     onSend = vm::send,
                     onCancel = vm::cancel,
                     onSelectModel = vm::selectModel,
+                    onSelectMode = vm::selectRunMode,
+                    onSelectReasoning = vm::selectReasoning,
                     onApproval = vm::answerApproval,
                     onQuestion = vm::answerQuestion,
                     onDownload = vm::downloadArtifact,

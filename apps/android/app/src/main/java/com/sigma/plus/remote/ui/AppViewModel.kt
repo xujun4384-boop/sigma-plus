@@ -67,6 +67,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val connection = repository.connection
     val models = repository.models
     val selectedModel = repository.selectedModel
+    val runSettings = repository.runSettings
     val sessions = repository.sessions
     val sessionsLoading = repository.sessionsLoading
     val chat: StateFlow<ChatState> = repository.chat
@@ -235,6 +236,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectModel(model: ModelInfo) {
         repository.selectModel(model)
+    }
+
+    fun selectRunMode(mode: String) {
+        repository.selectRunMode(mode)
+    }
+
+    fun selectReasoning(effort: String) {
+        repository.selectReasoning(effort)
     }
 
     fun answerApproval(id: String, allow: Boolean) {

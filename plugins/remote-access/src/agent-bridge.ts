@@ -8,6 +8,7 @@ import type {
   Logger,
   SessionEvent,
 } from '@sigma-plus/core'
+import { CREATOR_SYSTEM_PROMPT } from '../../ui-chat/src/index.ts'
 import type { RemoteHub } from './hub.ts'
 import { TOPIC, type ActiveRunInfo } from './protocol.ts'
 
@@ -52,6 +53,8 @@ export interface RemoteRunInput {
   provider?: string
   model?: string
   reasoning?: string
+  /** Agent / Creator；由宿主决定是否映射为 Creator 的系统提示词。 */
+  mode?: string
   /** 手机端随消息发送的图片；与桌面端走同一套 image parts。 */
   images?: readonly LlmImagePart[]
 }
@@ -146,6 +149,7 @@ export class AgentBridge {
       ...(input.provider ? { provider: input.provider } : {}),
       ...(input.model ? { model: input.model } : {}),
       ...(input.reasoning ? { reasoning: input.reasoning } : {}),
+      ...(input.mode === 'creator' ? { system: CREATOR_SYSTEM_PROMPT } : {}),
       ...(input.images?.length ? { images: [...input.images] } : {}),
     }
 

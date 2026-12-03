@@ -696,6 +696,10 @@ async function runAgent(
   const provider = readString(data.provider)
   const model = readString(data.model)
   const reasoning = readString(data.reasoning)
+  const mode = readString(data.mode)
+  if (mode !== undefined && mode !== 'agent' && mode !== 'creator') {
+    throw new RemoteError(ERROR_CODE.badRequest, 'mode 仅支持 agent / creator')
+  }
   const images = readImages(data.images)
 
   try {
@@ -706,6 +710,7 @@ async function runAgent(
       ...(provider ? { provider } : {}),
       ...(model ? { model } : {}),
       ...(reasoning ? { reasoning } : {}),
+      ...(mode ? { mode } : {}),
       ...(images.length > 0 ? { images } : {}),
     })
     return {

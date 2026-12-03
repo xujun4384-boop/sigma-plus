@@ -40,6 +40,10 @@ class RemoteRepository(
     private val _selectedModel = MutableStateFlow<ModelInfo?>(null)
     val selectedModel: StateFlow<ModelInfo?> = _selectedModel.asStateFlow()
 
+    /** 发送参数按电脑 + 模型记忆，与桌面端切换模型时恢复档位的行为一致。 */
+    private val _runSettings = MutableStateFlow(RunSettings(mode = prefs.lastMode))
+    val runSettings: StateFlow<RunSettings> = _runSettings.asStateFlow()
+
     private val _sessions = MutableStateFlow<List<SessionSummary>>(emptyList())
     val sessions: StateFlow<List<SessionSummary>> = _sessions.asStateFlow()
 
@@ -126,6 +130,21 @@ class RemoteRepository(
     init {
         restoreSelection()
 
+        scope.launch {
+            selectedModel.collect { model ->
+                _runSettings.update { current ->
+                    val efforts = model?.reasoningEfforts.orEmpty()
+                    val remembered = model?.let { prefs.reasoningFor(it.provider, it.id) }
+                    val reasoning = when {
+                        efforts.isEmpty() -> ""
+                        remembered != null && (remembered.isEmpty() || efforts.contains(remembered)) -> remembered
+                        model?.defaultReasoning in efforts -> model?.defaultReasoning.orEmpty()
+                        else -> ""
+                    }
+                    current.copy(reasoning = reasoning)
+                }
+            }
+        }
         scope.launch {
             client.events.collect(::handleEvent)
         }
@@ -228,6 +247,7 @@ class RemoteRepository(
         pendingLive.clear()
         _models.value = emptyList()
         _selectedModel.value = null
+        _runSettings.value = RunSettings(mode = prefs.lastMode)
         _sessions.value = emptyList()
         _chat.value = ChatState()
         _workspace.value = null
@@ -283,6 +303,19 @@ class RemoteRepository(
         _selectedModel.value = model
         prefs.lastProvider = model.provider
         prefs.lastModel = model.id
+    }
+
+    fun selectRunMode(mode: String) {
+        if (mode != "agent" && mode != "creator") return
+        _runSettings.update { it.copy(mode = mode) }
+        prefs.lastMode = mode
+    }
+
+    fun selectReasoning(effort: String) {
+        val model = _selectedModel.value ?: return
+        if (effort.isNotEmpty() && effort !in model.reasoningEfforts) return
+        _runSettings.update { it.copy(reasoning = effort) }
+        prefs.setReasoningFor(model.provider, model.id, effort)
     }
 
     fun clearError() {
@@ -456,10 +489,7 @@ class RemoteRepository(
         try {
             val result = client.rpc(Methods.MODELS_LIST) as? JsonArray ?: return
             val parsed = result.mapNotNull { row ->
-                val obj = row as? JsonObject ?: return@mapNotNull null
-                val provider = obj.str("provider") ?: return@mapNotNull null
-                val id = obj.str("id") ?: return@mapNotNull null
-                ModelInfo(provider, id, obj.str("name"), obj.str("providerName"))
+                (row as? JsonObject)?.let(::parseModelInfo)
             }
             _models.value = parsed
             val current = _selectedModel.value
@@ -682,6 +712,7 @@ class RemoteRepository(
         val current = _chat.value
         if (current.running) return
         val runId = UUID.randomUUID().toString()
+        val settings = _runSettings.value
         _chat.update {
             it.copy(
                 running = true,
@@ -695,6 +726,8 @@ class RemoteRepository(
             put("runId", runId)
             put("prompt", text)
             current.sessionId?.let { put("sessionId", it) }
+            put("mode", settings.mode)
+            if (settings.reasoning.isNotEmpty()) put("reasoning", settings.reasoning)
             _selectedModel.value?.let {
                 put("provider", it.provider)
                 put("model", it.id)

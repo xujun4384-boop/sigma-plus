@@ -91,9 +91,29 @@ data class ModelInfo(
     val name: String? = null,
     /** 厂商显示名：电脑端随模型信息一起下发，缺省时用 provider id。 */
     val providerName: String? = null,
+    /** 该模型支持的思考档位；由电脑端适配器下发，不在移动端硬编码模型能力。 */
+    val reasoningEfforts: List<String> = emptyList(),
+    val defaultReasoning: String? = null,
 ) {
     val label: String get() = name ?: id
     val providerLabel: String get() = providerName?.takeIf { it.isNotBlank() } ?: provider
+}
+
+/** 发送参数：模式与思考档位跟随本次提交，运行中修改不会影响正在执行的回合。 */
+data class RunSettings(
+    val mode: String = "agent",
+    val reasoning: String = "",
+)
+
+/** 移动端沿用桌面端的档位 id，只负责把 id 转成可读标签。 */
+fun reasoningLabel(effort: String): String = when (effort) {
+    "" -> "思考：默认"
+    "off" -> "思考：关闭"
+    "low" -> "思考：低"
+    "medium" -> "思考：中"
+    "high" -> "思考：高"
+    "max" -> "思考：最高"
+    else -> "思考：$effort"
 }
 
 /** 工作区目录项：path 原样回传给 fs.list（主目录是相对路径，附加目录是绝对路径）。 */
@@ -371,6 +391,24 @@ fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.bool
 fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
 fun JsonObject.dbl(key: String): Double? = (this[key] as? JsonPrimitive)?.doubleOrNull
+
+/** 模型信息兼容字符串数组；清单来源是电脑端的 LlmModelInfo。 */
+fun JsonObject.stringList(key: String): List<String> =
+    arr(key)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+
+/** 方便测试与远端解码共用同一模型字段映射。 */
+fun parseModelInfo(obj: JsonObject): ModelInfo? {
+    val provider = obj.str("provider") ?: return null
+    val id = obj.str("id") ?: return null
+    return ModelInfo(
+        provider = provider,
+        id = id,
+        name = obj.str("name"),
+        providerName = obj.str("providerName"),
+        reasoningEfforts = obj.stringList("reasoningEfforts"),
+        defaultReasoning = obj.str("defaultReasoning"),
+    )
+}
 
 fun parseWorkspaceInfo(obj: JsonObject?): WorkspaceInfo? {
     val root = obj?.str("root") ?: return null
