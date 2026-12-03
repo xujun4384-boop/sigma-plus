@@ -447,6 +447,7 @@ const STYLE = `
   line-height: 20px;
   word-break: break-word;
 }
+
 .chat-notice {
   padding: 8px 12px;
   border-radius: 10px;
@@ -593,11 +594,21 @@ const STYLE = `
   overflow-y: auto;
 }
 .chat-input::placeholder { color: var(--text-muted); }
-.chat-bar { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.chat-bar {
+  display: flex;
+  align-items: center;
+  align-content: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
 .chat-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: 28px;
-  max-width: 200px;
-  padding: 0 6px;
+  max-width: min(240px, 100%);
+  padding: 0 8px;
   border: none;
   border-radius: 8px;
   background: transparent;
@@ -605,13 +616,67 @@ const STYLE = `
   font: inherit;
   font-size: 13px;
   line-height: 20px;
+  white-space: nowrap;
   cursor: pointer;
   appearance: none;
 }
 .chat-select:hover { background: var(--surface-muted); color: var(--text); }
 .chat-select:disabled { opacity: 0.5; cursor: default; }
-/* 厂商名通常比模型名短，单独限一下宽度，别把输入区挤满。 */
-.chat-select-provider { max-width: 120px; }
+.chat-select-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/*
+ * 运行模式与思考档位都是有限取值，标签一变长就会改变整行宽度。
+ * 输入区工具行是 flex-wrap 的：Agent(37.7px) → Creator(46px) 这点宽度差，
+ * 在窄窗口下正好把这一行推过折行阈值，看起来就是「切到 Creator 整行抬高一行」。
+ * 两块都按各自最宽的文案预留宽度，切换时占位不变、不再折行。
+ */
+[data-chat-control="mode"] .chat-select-label { min-width: 3.6em; }
+[data-chat-control="reasoning"] .chat-select-label { min-width: 6.6em; }
+
+.chat-select-arrow { flex: none; width: 12px; height: 12px; }
+.chat-model { position: relative; flex: none; min-width: 0; }
+.chat-model-panel {
+  position: absolute;
+  z-index: 40;
+  bottom: calc(100% + 8px);
+  left: 0;
+  display: flex;
+  width: min(460px, calc(100vw - 48px));
+  max-height: 380px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.26);
+}
+.chat-model-panel[hidden] { display: none; }
+.chat-model-providers, .chat-model-models { min-width: 0; overflow-y: auto; padding: 8px; }
+.chat-model-providers[hidden] { display: none; }
+.chat-model-providers { width: 150px; flex: none; border-right: 1px solid var(--border); background: var(--surface-muted); }
+.chat-model-models { flex: 1; }
+.chat-model-heading { padding: 6px 8px; color: var(--text-muted); font-size: 11px; }
+.chat-model-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-model-option:hover, .chat-model-option[data-active="true"] { background: color-mix(in srgb, var(--brand) 10%, transparent); }
+.chat-model-option:disabled { opacity: 0.5; cursor: default; }
+.chat-model-option-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.chat-model-option-note { display: block; margin-top: 2px; color: var(--text-muted); font-size: 11px; }
+.chat-model-option-check { flex: none; color: var(--brand); }
+.chat-model-option-check[hidden] { display: none; }
+.chat-composer-extras { display: contents; }
+.chat-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .chat-chip {
   height: 28px;
   padding: 0 10px;
@@ -814,6 +879,18 @@ const STYLE = `
 .chat-drop-active .chat-card { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
 .chat-user-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: min(560px, 84%); }
 .chat-user-stack .chat-bubble { max-width: 100%; }
+/* 用户气泡上方的图片缩略图：发送后仍然保留，表示图片已随这条消息送出。 */
+.chat-user-images { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.chat-user-image {
+  width: 108px; height: 108px; flex: none; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--surface-muted);
+}
+.chat-user-image img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.chat-user-image.is-loading { background: linear-gradient(100deg, var(--surface-muted), var(--border), var(--surface-muted)); }
+.chat-user-image.is-missing {
+  display: flex; align-items: center; justify-content: center; padding: 6px;
+  color: var(--text-muted); font-size: 11px; line-height: 1.4; text-align: center; word-break: break-all;
+}
 .chat-user-files { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .chat-user-file {
   display: inline-flex; align-items: center; gap: 5px; max-width: 240px;
@@ -825,11 +902,20 @@ const STYLE = `
 `
 
 /**
- * 宿主注入的消息只给模型看，不画进聊天窗口。
- * 这些消息都带 source.kind；没有来源标记的才是用户真正输入的内容。
+ * 宿主注入的消息只给模型看，不画成用户输入。
+ * 正常情况靠 source.kind 判定；早期版本的后台命令回执没有写标记，
+ * 只能按固定前缀兜底，否则打开旧会话仍然会被切成两轮。
  */
-function isHostInjected(message: ChatMessage): boolean {
-  return message.source?.kind !== undefined
+const LEGACY_SHELL_NOTICE = /^\s*\[(?:后台命令已结束|命令已结束)\]/u
+
+export function hostInjectedKind(message: ChatMessage): string | undefined {
+  if (message.source?.kind !== undefined) return message.source.kind
+  if (message.role === 'user'
+    && typeof message.content === 'string'
+    && LEGACY_SHELL_NOTICE.test(message.content)) {
+    return 'shell-completion'
+  }
+  return undefined
 }
 
 /**
@@ -864,11 +950,22 @@ interface ChatBlock {
   arguments?: string
 }
 
-interface ChatMessage {
+/** 会话里的图片：日志只留 ref，界面按 ref 向宿主取字节。 */
+interface ChatImage {
+  mediaType?: string
+  /** 会话媒体目录里的文件名。 */
+  ref?: string
+  /** 只在内存里出现的 base64（刚粘贴、还没落盘时）。 */
+  data?: string
+  name?: string
+}
+
+export interface ChatMessage {
   role?: string
   content?: string | ChatBlock[]
   isError?: boolean
   source?: { kind?: string }
+  images?: readonly ChatImage[]
   name?: string
   toolCallId?: string
   /** 宿主补充的工具结果 details（会话回放时带上，用于还原文件改动统计）。 */
@@ -887,6 +984,7 @@ function textOf(content: string | ChatBlock[] | undefined): string {
 function blocksOf(content: string | ChatBlock[] | undefined): ChatBlock[] {
   return Array.isArray(content) ? content : []
 }
+
 
 function compact(text: string, max = 72): string {
   const flat = text.replace(/\s+/gu, ' ').trim()
@@ -1191,28 +1289,55 @@ const plugin: UiPluginDefinition = {
       input.placeholder = '描述你的任务…'
       input.rows = 1
       const bar = element('div', 'chat-bar')
-      // 两级选择：先选厂商，再选该厂商下的模型；厂商只有一家时这一级自动隐藏。
-      const providerSelect = element('select', 'chat-select chat-select-provider')
-      providerSelect.dataset.chatControl = 'provider'
-      providerSelect.title = '厂商'
-      const modelSelect = element('select', 'chat-select')
-      modelSelect.dataset.chatControl = 'model'
-      modelSelect.title = '模型'
+      const selectControl = (id: string, title: string): {
+        root: HTMLDivElement
+        button: HTMLButtonElement
+        label: HTMLSpanElement
+      } => {
+        const root = element('div', 'chat-model')
+        const button = element('button', 'chat-select')
+        button.type = 'button'
+        button.dataset.chatControl = id
+        button.title = title
+        const label = element('span', 'chat-select-label')
+        const arrow = element('span', 'chat-select-arrow')
+        arrow.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        button.append(label, arrow)
+        root.append(button)
+        return { root, button, label }
+      }
+      /** 厂商与模型共用按钮：面板里先选厂商，再选该厂商的模型。 */
+      const modelControl = selectControl('model', '选择厂商与模型')
+      const modelPanel = element('div', 'chat-model-panel')
+      modelPanel.hidden = true
+      const providerList = element('div', 'chat-model-providers')
+      const modelList = element('div', 'chat-model-models')
+      modelPanel.append(providerList, modelList)
+      modelControl.root.append(modelPanel)
+      const providerSelect = { value: '', hidden: false }
+      const modelSelect = { value: '', disabled: false }
+      const modelTrigger = modelControl.button
+      const modeControl = selectControl('mode', '运行模式')
+      const modeSelect = { value: 'agent' }
+      const modeTrigger = modeControl.button
       /** 运行模式：Agent 用默认工具集，Creator 开放插件管理与文件写权限 */
-      const modeSelect = element('select', 'chat-select')
-      modeSelect.dataset.chatControl = 'mode'
-      modeSelect.title = '运行模式'
-      const agentOption = document.createElement('option')
-      agentOption.value = 'agent'
-      agentOption.textContent = 'Agent'
-      const creatorOption = document.createElement('option')
-      creatorOption.value = 'creator'
-      creatorOption.textContent = 'Creator'
-      modeSelect.append(agentOption, creatorOption)
-      modeSelect.value = 'agent'
-      const reasoningSelect = element('select', 'chat-select')
-      reasoningSelect.dataset.chatControl = 'reasoning'
-      reasoningSelect.title = '思考档位'
+      modeControl.label.textContent = 'Agent'
+      const modeMenu = element('div', 'chat-model-panel')
+      modeMenu.hidden = true
+      modeMenu.style.width = '180px'
+      const modeList = element('div', 'chat-model-models')
+      modeMenu.append(modeList)
+      modeControl.root.append(modeMenu)
+      const reasoningControl = selectControl('reasoning', '思考档位')
+      const reasoningSelect = { value: '', hidden: true }
+      const reasoningTrigger = reasoningControl.button
+      reasoningControl.root.hidden = true
+      const reasoningMenu = element('div', 'chat-model-panel')
+      reasoningMenu.hidden = true
+      reasoningMenu.style.width = '170px'
+      const reasoningList = element('div', 'chat-model-models')
+      reasoningMenu.append(reasoningList)
+      reasoningControl.root.append(reasoningMenu)
       const newSession = element('button', 'chat-chip')
       newSession.type = 'button'
       newSession.textContent = '新对话'
@@ -1229,7 +1354,7 @@ const plugin: UiPluginDefinition = {
       actions.append(stop, send)
       // 输入区扩展位：语音输入等插件把自己的按钮挂在这里。
       const composerExtras = element('div', 'chat-composer-extras')
-      bar.append(providerSelect, modelSelect, modeSelect, reasoningSelect, newSession, composerExtras, actions)
+      bar.append(modelControl.root, modeControl.root, reasoningControl.root, newSession, composerExtras, actions)
       card.append(attachRail, input, bar)
       const status = element('div', 'chat-status')
       form.append(running, todoLine, shellLine, card, status)
@@ -1766,13 +1891,71 @@ const plugin: UiPluginDefinition = {
         return row
       }
 
-      const appendUser = (text: string): HTMLElement => {
+      /**
+       * 用户气泡顶部的图片缩略图：发送后仍显示，表示图片确实已经进了这一轮。
+       * 日志里只有 ref，字节由宿主按会话取回；取不到就退化成文件名标签。
+       */
+      const appendUserImages = (stack: HTMLElement, images: readonly ChatImage[]): void => {
+        if (images.length === 0) return
+        const strip = element('div', 'chat-user-images')
+        stack.append(strip)
+        for (const image of images) {
+          const thumb = element('div', 'chat-user-image')
+          const label = image.name ?? '图片'
+          thumb.title = label
+          strip.append(thumb)
+
+          if (image.data !== undefined) {
+            const img = document.createElement('img')
+            img.src = `data:${image.mediaType ?? 'image/png'};base64,${image.data}`
+            img.alt = label
+            thumb.append(img)
+            continue
+          }
+          const ref = image.ref
+          const targetSession = sessionId
+          const readMedia = bridge?.readSessionMedia
+          if (ref === undefined || readMedia === undefined || targetSession === null) {
+            appendImageFallback(thumb, label)
+            continue
+          }
+          // 缩略图占位：取回字节后替换成 <img>，避免闪烁成空白。
+          thumb.classList.add('is-loading')
+          void readMedia(targetSession, ref)
+            .then((media) => {
+              if (!media) {
+                thumb.classList.remove('is-loading')
+                appendImageFallback(thumb, label)
+                return
+              }
+              const img = document.createElement('img')
+              img.src = `data:${media.mediaType};base64,${media.base64}`
+              img.alt = label
+              thumb.classList.remove('is-loading')
+              thumb.replaceChildren(img)
+            })
+            .catch(() => {
+              thumb.classList.remove('is-loading')
+              appendImageFallback(thumb, label)
+            })
+        }
+      }
+
+      /** 取不到字节时的降级：显示成一张"图片"标签，至少说明它发出去了。 */
+      const appendImageFallback = (thumb: HTMLElement, label: string): void => {
+        thumb.classList.add('is-missing')
+        thumb.textContent = compact(label, 24)
+        thumb.title = label
+      }
+
+      const appendUser = (text: string, images: readonly ChatImage[] = []): HTMLElement => {
         endTurn()
         const turn = ensureTurn()
         turn.head.replaceChildren()
         const { files, body } = splitAttachmentPrefix(text)
         const row = element('div', 'chat-msg user chat-user')
         const stack = element('div', 'chat-user-stack')
+        appendUserImages(stack, images)
         if (files.length > 0) {
           const chips = element('div', 'chat-user-files')
           for (const path of files) {
@@ -2329,9 +2512,15 @@ const plugin: UiPluginDefinition = {
           blocks.set(blockIndex, element)
           replayedMessages.set(messageIndex, blocks)
         }
-        if (isHostInjected(message)) return
+        // 宿主注入的消息（回合预算、技能目录、后台命令回执…）只给模型看，一律不画。
+        // 绝不能落到 appendUser：它第一句就是 endTurn()，会把正在进行的这一轮当场截断，
+        // 过程分组、调用次数、脚注都被切开——看起来就像任务中途自己结束又重新开始。
+        if (hostInjectedKind(message) !== undefined) return
         if (message.role === 'user') {
-          register(appendUser(typeof message.content === 'string' ? message.content : textOf(message.content)), 0)
+          register(appendUser(
+            typeof message.content === 'string' ? message.content : textOf(message.content),
+            message.images ?? [],
+          ), 0)
           return
         }
         if (message.role === 'assistant') {
@@ -2424,40 +2613,84 @@ const plugin: UiPluginDefinition = {
       )
       const currentProvider = (): string => providerSelect.value || providers()[0] || ''
 
-      /** 重建厂商下拉；preferred 不在清单里时退回第一个厂商。 */
+      /** 同一个模型面板中的厂商列表；preferred 不在清单里时退回第一个厂商。 */
       const renderProviderOptions = (preferred?: string): void => {
         const list = providers()
-        providerSelect.replaceChildren()
-        for (const provider of list) {
-          const option = document.createElement('option')
-          option.value = provider
-          option.textContent = providerLabel(provider)
-          option.title = provider
-          providerSelect.append(option)
-        }
         const wanted = preferred && list.includes(preferred) ? preferred : list[0] ?? ''
-        if (wanted) providerSelect.value = wanted
+        providerSelect.value = wanted
         providerSelect.hidden = list.length <= 1
+        providerList.replaceChildren()
+        if (!providerSelect.hidden) {
+          const heading = element('div', 'chat-model-heading')
+          heading.textContent = '厂商'
+          providerList.append(heading)
+        }
+        providerList.hidden = providerSelect.hidden
+        for (const provider of list) {
+          const option = element('button', 'chat-model-option')
+          option.type = 'button'
+          option.title = providerLabel(provider)
+          const text = element('span', 'chat-model-option-text')
+          text.textContent = providerLabel(provider)
+          const check = element('span', 'chat-model-option-check')
+          check.textContent = '✓'
+          option.append(text, check)
+          option.dataset.active = String(provider === providerSelect.value)
+          check.hidden = provider !== providerSelect.value
+          option.addEventListener('click', () => {
+            // 点击只切厂商；模型确认选择后才关闭面板，勾选仍留在当前厂商。
+            providerSelect.value = provider
+            renderModelOptions()
+            syncReasoning()
+            persistSelection()
+            sync()
+            for (const child of providerList.querySelectorAll<HTMLButtonElement>('.chat-model-option')) {
+              const selected = child.title === provider
+              child.dataset.active = String(selected)
+              const marker = child.querySelector<HTMLElement>('.chat-model-option-check')
+              if (marker) marker.hidden = !selected
+            }
+          })
+          providerList.append(option)
+        }
       }
 
-      /** 按当前厂商重建模型下拉；preferred 属于该厂商时优先选中。 */
+      /** 按当前厂商重建模型列表；preferred 属于该厂商时优先选中。 */
       const renderModelOptions = (preferred?: string): void => {
         const provider = currentProvider()
         const list = modelsOf(provider)
         const known = (value: string | undefined): boolean => (
           value !== undefined && list.some((model) => optionValue(model) === value)
         )
-        modelSelect.replaceChildren()
+        modelList.replaceChildren()
+        const heading = element('div', 'chat-model-heading')
+        heading.textContent = '模型'
+        modelList.append(heading)
         for (const model of list) {
-          const option = document.createElement('option')
-          option.value = optionValue(model)
-          option.textContent = model.name ?? model.id
+          const option = element('button', 'chat-model-option')
+          option.type = 'button'
+          option.title = model.id
+          option.addEventListener('click', () => {
+            modelSelect.value = optionValue(model)
+            lastModelOfProvider.set(model.provider, optionValue(model))
+            modelPanel.hidden = true
+            syncReasoning()
+            persistSelection()
+            sync()
+          })
+          const text = element('span', 'chat-model-option-text')
+          text.textContent = model.name ?? model.id
           const hints = [
             model.contextWindow ? `窗口 ${model.contextWindow}` : '',
             model.maxOutputTokens ? `输出上限 ${model.maxOutputTokens}` : '',
           ].filter(Boolean)
-          if (hints.length > 0) option.title = hints.join(' · ')
-          modelSelect.append(option)
+          if (hints.length > 0) {
+            const note = element('span', 'chat-model-option-note')
+            note.textContent = hints.join(' · ')
+            text.append(note)
+          }
+          option.append(text)
+          modelList.append(option)
         }
         const remembered = lastModelOfProvider.get(provider)
         const wanted = known(preferred) ? preferred : known(remembered) ? remembered : list[0] ? optionValue(list[0]) : ''
@@ -2480,21 +2713,32 @@ const plugin: UiPluginDefinition = {
       const syncReasoning = (): void => {
         const model = selectedModel()
         const efforts = model?.reasoningEfforts ?? []
-        reasoningSelect.replaceChildren()
         if (efforts.length === 0) {
           reasoningSelect.hidden = true
+          reasoningControl.root.hidden = true
+          reasoningMenu.hidden = true
           return
         }
         reasoningSelect.hidden = false
-        const fallback = document.createElement('option')
-        fallback.value = ''
-        fallback.textContent = '思考: 默认'
-        reasoningSelect.append(fallback)
-        for (const effort of efforts) {
-          const option = document.createElement('option')
-          option.value = effort
-          option.textContent = `思考: ${effort}`
-          reasoningSelect.append(option)
+        reasoningControl.root.hidden = false
+        reasoningList.replaceChildren()
+        for (const effort of ['', ...efforts]) {
+          const option = element('button', 'chat-model-option')
+          option.type = 'button'
+          const text = element('span', 'chat-model-option-text')
+          text.textContent = effort ? `思考: ${effort}` : '思考: 默认'
+          option.append(text)
+          option.addEventListener('click', () => {
+            reasoningSelect.value = effort
+            if (model) {
+              reasoningMemory[reasoningKey(model.provider, model.id)] = effort
+              void bridge?.setReasoningEffort?.(model.provider, model.id, effort)
+            }
+            reasoningMenu.hidden = true
+            persistSelection()
+            sync()
+          })
+          reasoningList.append(option)
         }
         // 优先用该模型自己记住的档位（空串代表用户显式选了「默认」），其次模型默认。
         const key = model ? reasoningKey(model.provider, model.id) : ''
@@ -2539,7 +2783,7 @@ const plugin: UiPluginDefinition = {
         if (previous === '' && saved?.reasoning && !reasoningSelect.hidden) {
           const model = selectedModel()
           const key = model ? reasoningKey(model.provider, model.id) : ''
-          const exists = [...reasoningSelect.options].some((option) => option.value === saved.reasoning)
+          const exists = selectedModel()?.reasoningEfforts?.includes(saved.reasoning) === true
           if (model && exists && !Object.prototype.hasOwnProperty.call(reasoningMemory, key)) {
             reasoningMemory[key] = saved.reasoning
             reasoningSelect.value = saved.reasoning
@@ -2549,29 +2793,52 @@ const plugin: UiPluginDefinition = {
         sync()
       }
 
-      providerSelect.addEventListener('change', () => {
-        // 换了厂商就换成该厂商上次用的模型（没有则第一个），并记住这次选择。
-        renderModelOptions()
-        syncReasoning()
-        persistSelection()
-        sync()
+      const closeSelectMenus = (): void => {
+        modelPanel.hidden = true
+        modeMenu.hidden = true
+        reasoningMenu.hidden = true
+      }
+      modelTrigger.addEventListener('click', () => {
+        const open = modelPanel.hidden
+        closeSelectMenus()
+        modelPanel.hidden = !open
       })
-      modelSelect.addEventListener('change', () => {
-        const model = selectedModel()
-        if (model) lastModelOfProvider.set(model.provider, optionValue(model))
-        syncReasoning()
-        persistSelection()
+      modeTrigger.addEventListener('click', () => {
+        const open = modeMenu.hidden
+        closeSelectMenus()
+        modeMenu.hidden = !open
       })
-      reasoningSelect.addEventListener('change', () => {
-        // 选择档位后立刻按模型记住，切走再切回来能原样恢复。
-        const model = selectedModel()
-        if (model) {
-          const effort = reasoningSelect.value
-          reasoningMemory[reasoningKey(model.provider, model.id)] = effort
-          void bridge?.setReasoningEffort?.(model.provider, model.id, effort)
+      reasoningTrigger.addEventListener('click', () => {
+        const open = reasoningMenu.hidden
+        closeSelectMenus()
+        reasoningMenu.hidden = !open
+      })
+      for (const [value, title] of [['agent', 'Agent'], ['creator', 'Creator']] as const) {
+        const option = element('button', 'chat-model-option')
+        option.type = 'button'
+        const text = element('span', 'chat-model-option-text')
+        text.textContent = title
+        option.append(text)
+        option.addEventListener('click', () => {
+          modeSelect.value = value
+          closeSelectMenus()
+          sync()
+        })
+        modeList.append(option)
+      }
+      const onDocumentPointerDown = (event: PointerEvent): void => {
+        const target = event.target
+        if (target instanceof Node && !modelControl.root.contains(target)
+          && !modeControl.root.contains(target) && !reasoningControl.root.contains(target)) {
+          closeSelectMenus()
         }
-        persistSelection()
-      })
+      }
+      const onDocumentKeyDown = (event: KeyboardEvent): void => {
+        if (event.key === 'Escape') closeSelectMenus()
+      }
+      document.addEventListener('pointerdown', onDocumentPointerDown)
+      document.addEventListener('keydown', onDocumentKeyDown)
+      input.addEventListener('focus', closeSelectMenus)
       const offModels = context.events.on('llm/models-changed', () => {
         void loadModels()
       })
@@ -2590,10 +2857,11 @@ const plugin: UiPluginDefinition = {
           const detail = await bridge.readSession(id)
           if (revision !== openRevision) return
           clearConversation()
+          // 先记下会话 id：回放用户消息时要用它按 ref 取回图片字节。
+          sessionId = id
           for (const [messageIndex, message] of detail.messages.entries()) applyMessage(message, messageIndex)
           // 历史里的最后一轮同样按“已完成”收起过程。
           endTurn()
-          sessionId = id
           // 会话恢复不能只回放历史：绑定服务端仍在运行的 run，继续接收流与取消状态。
           if (bridge?.activeRuns) {
             const active = (await bridge.activeRuns()).find((run) => run.sessionId === id)
@@ -2929,10 +3197,19 @@ const plugin: UiPluginDefinition = {
         stop.disabled = !runningState
         input.disabled = runningState || !bridge?.runAgent
         modelSelect.disabled = runningState || models.length === 0
-        providerSelect.disabled = runningState || providers().length === 0
-        modeSelect.disabled = runningState
-        reasoningSelect.disabled = runningState || reasoningSelect.hidden
+        modelTrigger.disabled = modelSelect.disabled
+        modeTrigger.disabled = runningState
+        reasoningTrigger.disabled = runningState || reasoningSelect.hidden
         newSession.disabled = runningState
+        if (runningState) closeSelectMenus()
+        const model = selectedModel()
+        modelControl.label.textContent = model?.name ?? model?.id ?? '模型'
+        modelTrigger.title = model ? `${providerLabel(model.provider)} / ${model.id}` : '选择厂商与模型'
+        modeControl.label.textContent = modeSelect.value === 'creator' ? 'Creator' : 'Agent'
+        modeControl.label.title = '运行模式'
+        reasoningControl.label.textContent = reasoningSelect.value
+          ? `思考: ${reasoningSelect.value}`
+          : '思考: 默认'
         status.textContent = bridge?.runAgent
           ? (runningState ? '运行中…' : '就绪')
           : '浏览器预览模式：未连接内核'
@@ -3015,6 +3292,10 @@ const plugin: UiPluginDefinition = {
 
       const offEvents = bridge?.onAgentEvent?.((payload: UiAgentEventEnvelope) => {
         if (payload.runId !== runId) return
+        // 新会话的第一条消息就要能取回图片：信封里的 sessionId 比 runAgent 返回值先到。
+        if (sessionId === null && typeof payload.sessionId === 'string' && payload.sessionId !== '') {
+          sessionId = payload.sessionId
+        }
         const event = payload.event
         if (observedRun && observedFinished) return
         if (observedRun && event.type === 'turn/end') observedFinished = true
@@ -3272,6 +3553,9 @@ const plugin: UiPluginDefinition = {
         root.removeEventListener('drop', onDrop)
         log.removeEventListener('scroll', onScroll)
         column.removeEventListener('click', onLinkClick)
+        document.removeEventListener('pointerdown', onDocumentPointerDown)
+        document.removeEventListener('keydown', onDocumentKeyDown)
+        input.removeEventListener('focus', closeSelectMenus)
         // 面板卸载不等于用户要停止任务：任务运行在主进程，设置抽屉等界面重渲染
         // 会先卸载再挂载面板，这里不能顺手取消 run。只有停止按钮或切换工作目录才取消。
         removeStyle()

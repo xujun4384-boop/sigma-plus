@@ -31,6 +31,7 @@ import {
   type ToolRegistry,
   type ToolResult,
 } from '@sigma-plus/core'
+import { exceedsImageLimit, imageSize, MAX_IMAGE_EDGE } from './image-size.ts'
 
 export interface RetrySettings {
   /** 含首次在内的总尝试次数。 */
@@ -278,7 +279,9 @@ export class AgentLoop implements Agent {
       }
 
       // 图片只在请求的副本里水合成 base64；会话里始终只留媒体引用。
-      const requestMessages = await this.#prepareRequestMessages(session, request.messages, modelInfo.model)
+      let requestMessages = await this.#prepareRequestMessages(session, request.messages, modelInfo.model)
+      /** 含图片的请求被 400 拒绝后，本回合只降级一次，避免反复无效重试。 */
+      let imagesDropped = false
 
       let assembler = new LlmMessageAssembler()
       let received = false
@@ -316,6 +319,15 @@ export class AgentLoop implements Agent {
           }
 
           const code = error instanceof LlmError ? error.code : 'UNKNOWN'
+          // 很多服务用 400（INVALID_REQUEST）表示图片超限或格式不可用；去掉图片重试一次。
+          if (code === 'INVALID_REQUEST' && !imagesDropped && hasRequestImages(requestMessages)) {
+            this.#ctx.logger.warn('模型拒绝了含图片的请求（INVALID_REQUEST），去掉图片后重试一次')
+            imagesDropped = true
+            requestMessages = dropRequestImages(requestMessages)
+            assembler = new LlmMessageAssembler()
+            received = false
+            continue
+          }
           if (this.#shouldRetry(code, attempt, received)) {
             await this.#backoff(emit, attempt, code)
             assembler = new LlmMessageAssembler()
@@ -330,6 +342,15 @@ export class AgentLoop implements Agent {
         }
 
         const result = assembler.result()
+        if (result.failure && result.failure.code === 'INVALID_REQUEST'
+          && !imagesDropped && hasRequestImages(requestMessages)) {
+          this.#ctx.logger.warn('模型拒绝了含图片的请求（INVALID_REQUEST），去掉图片后重试一次')
+          imagesDropped = true
+          requestMessages = dropRequestImages(requestMessages)
+          assembler = new LlmMessageAssembler()
+          received = false
+          continue
+        }
         // 路由把适配器异常归一成 finish，这里按同一套策略重试一次。
         if (result.failure && result.failure.code !== 'ABORTED' && this.#shouldRetry(result.failure.code, attempt, received)) {
           await this.#backoff(emit, attempt, result.failure.code)
@@ -592,23 +613,34 @@ export class AgentLoop implements Agent {
       }
       const images: LlmImagePart[] = []
       let missing = 0
+      let oversized = 0
       for (const image of message.images) {
+        let part: LlmImagePart
         if (image.data) {
-          images.push(image)
+          part = image
+        } else {
+          const bytes = image.ref ? await session.loadMedia(image.ref) : undefined
+          if (!bytes) {
+            missing += 1
+            continue
+          }
+          part = { ...image, data: Buffer.from(bytes).toString('base64') }
+        }
+        // 超限图片会让服务端整轮 400；历史里图片每轮都要重发，必须在这里挡掉。
+        if (part.data && exceedsImageLimit(imageSize(Buffer.from(part.data, 'base64')))) {
+          oversized += 1
           continue
         }
-        const bytes = image.ref ? await session.loadMedia(image.ref) : undefined
-        if (!bytes) {
-          missing += 1
-          continue
-        }
-        images.push({ ...image, data: Buffer.from(bytes).toString('base64') })
+        images.push(part)
+      }
+      const notes: string[] = []
+      if (missing > 0) notes.push(`${missing} 张图片已丢失，无法再发给模型`)
+      if (oversized > 0) {
+        notes.push(`${oversized} 张图片的宽或高超过 ${MAX_IMAGE_EDGE}px 上限，已省略；需要细节可重新截图/压缩后再发`)
       }
       prepared.push({
         ...message,
-        ...(missing > 0
-          ? { content: `${message.content}\n[${missing} 张图片已丢失，无法再发给模型]`.trim() }
-          : {}),
+        ...(notes.length > 0 ? { content: `${message.content}\n[${notes.join('；')}]`.trim() } : {}),
         images,
       })
     }
@@ -849,6 +881,26 @@ function withWorkspaceContext(base: string | undefined, cwd: string): string {
   return [base?.trim(), `[当前工作目录: ${cwd}]`]
     .filter((part): part is string => Boolean(part))
     .join('\n\n')
+}
+
+/** 请求视图里是否还带图片（只影响本次发送，不动会话历史）。 */
+function hasRequestImages(messages: readonly LlmMessage[]): boolean {
+  return messages.some((message) => message.role === 'user' && (message.images?.length ?? 0) > 0)
+}
+
+/**
+ * 去掉请求副本里的图片并补一条说明。
+ * 用于服务端以 400 拒绝含图片请求时的降级重试，避免整轮对话被一张图卡死。
+ */
+function dropRequestImages(messages: readonly LlmMessage[]): LlmMessage[] {
+  return messages.map((message) => {
+    if (message.role !== 'user' || !message.images?.length) return message
+    return {
+      role: 'user',
+      content: `${message.content}\n[${message.images.length} 张图片已省略：模型拒绝了含图片的请求]`.trim(),
+      ...(message.source ? { source: message.source } : {}),
+    }
+  })
 }
 
 /** 只重试「换一次可能就好」的失败：限流、服务端、网络。 */

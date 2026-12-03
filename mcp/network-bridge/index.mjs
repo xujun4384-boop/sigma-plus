@@ -10,6 +10,10 @@
  *   扩展心跳:     { id: "hb-...", action: "heartbeat", params: { ts } }
  */
 
+import { execFile, spawn } from 'node:child_process'
+import { existsSync, promises as fsp } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { WebSocketServer } from 'ws'
 
 const SERVER_INFO = { name: 'sigma-network-bridge', version: '0.1.0' }
@@ -17,6 +21,15 @@ const DEFAULT_PROTOCOL = '2024-11-05'
 const HOST = process.env.NETWORK_BRIDGE_HOST || '127.0.0.1'
 const PORT = Number(process.env.NETWORK_BRIDGE_PORT || 8765)
 const TIMEOUT_MS = Number(process.env.NETWORK_BRIDGE_TIMEOUT_MS || 60000)
+// 扩展未连接时是否自动拉起浏览器；由插件配置开启，避免测试或纯查询场景误启动应用。
+const AUTO_LAUNCH = process.env.NETWORK_BRIDGE_AUTO_LAUNCH === '1'
+// 浏览器已开着但 MV3 service worker 休眠时，等待 keepalive 自行重连的时间。
+const RECONNECT_GRACE_MS = Number(process.env.NETWORK_BRIDGE_RECONNECT_GRACE_MS || 4000)
+// 启动一个候选浏览器后，等待扩展连上的时间（扩展 keepalive alarm 最长 30s 唤醒一次）。
+const LAUNCH_WAIT_MS = Number(process.env.NETWORK_BRIDGE_LAUNCH_WAIT_MS || 12000)
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+const STATE_FILE = process.env.NETWORK_BRIDGE_STATE_FILE
+  || path.join(PROJECT_ROOT, '.sigma-plus', 'network-bridge.json')
 const MAX_TEXT_CHARS = 120000
 const SNAPSHOT_ACTIONS = new Set([
   'snapshot',
@@ -32,6 +45,233 @@ let connectedAt = 0
 let bindError = ''
 let pending = new Map()
 let counter = 0
+let lastKnownBrowser = ''
+let browserEnsureTask = null
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** 执行 PowerShell 片段；失败或超时返回空串，调用方按“没探测到”处理。 */
+function runPowerShell(script, timeout = 8000) {
+  if (process.platform !== 'win32') return Promise.resolve('')
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+      { windowsHide: true, timeout, maxBuffer: 1024 * 1024 },
+      (error, stdout) => {
+        resolve(error ? '' : String(stdout || '').trim())
+      },
+    )
+  })
+}
+
+/** 从 shell\open\command 的命令行里取出可执行文件（兼容带引号与不带引号两种写法）。 */
+function executableFromCommand(command) {
+  const text = String(command || '').trim()
+  if (!text) return ''
+  const quoted = text.match(/^"([^"]+)"/)
+  if (quoted) return quoted[1]
+  const bare = text.match(/^(.+?\.exe)(?=\s|$)/i)
+  if (bare) return bare[1]
+  return text.split(/\s+/)[0]
+}
+
+async function readStateFile() {
+  try {
+    const raw = await fsp.readFile(STATE_FILE, 'utf8')
+    const data = JSON.parse(raw)
+    return data && typeof data === 'object' ? data : {}
+  } catch {
+    return {}
+  }
+}
+
+async function writeStateFile(next) {
+  try {
+    await fsp.mkdir(path.dirname(STATE_FILE), { recursive: true })
+    await fsp.writeFile(STATE_FILE, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+  } catch {
+    // 状态文件只用于下次加速，写入失败不影响当前调用。
+  }
+}
+
+/**
+ * 扩展连上时，通过这条 TCP 连接反查占用它的进程，得到浏览器可执行文件路径。
+ * 这样“哪个浏览器装了扩展”由实际连接决定，不依赖浏览器名称或安装路径。
+ */
+async function rememberConnectorBrowser(remotePort) {
+  const port = Number(remotePort)
+  if (!Number.isInteger(port) || port <= 0) return
+  const output = await runPowerShell(`
+$ErrorActionPreference = 'SilentlyContinue'
+$conn = Get-NetTCPConnection -State Established -LocalPort ${PORT} |
+  Where-Object { $_.RemotePort -eq ${port} } | Select-Object -First 1
+if ($conn) { (Get-Process -Id $conn.OwningProcess).Path }
+`)
+  const self = process.execPath.toLowerCase()
+  const candidate = output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line && existsSync(line) && line.toLowerCase() !== self)
+  if (!candidate) return
+  lastKnownBrowser = candidate
+  const state = await readStateFile()
+  if (state.browser !== candidate) {
+    await writeStateFile({ ...state, browser: candidate, updated_at: new Date().toISOString() })
+  }
+}
+
+/** 系统默认浏览器：查询 https 的 URL 关联（UserChoice → ProgId → shell\open\command）。 */
+async function detectDefaultBrowser() {
+  const output = await runPowerShell(`
+$ErrorActionPreference = 'SilentlyContinue'
+$choice = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice')
+if (-not $choice) { exit }
+$prog = $choice.GetValue('ProgId')
+if (-not $prog) { exit }
+$cmdKey = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey($prog + '\\shell\\open\\command')
+if ($cmdKey) {
+  $cmd = $cmdKey.GetValue('')
+  if ($cmd) { Write-Output $cmd }
+}
+`)
+  return executableFromCommand(output.split(/\r?\n/)[0])
+}
+
+/**
+ * 已安装的浏览器：枚举 Windows「默认程序」里的浏览器注册（StartMenuInternet），
+ * 以及能力声明中包含 https URL 关联的已注册应用（RegisteredApplications → URLAssociations）。
+ * 两处都是系统级的“能打开网页的应用”定义，不涉及浏览器名称或安装路径。
+ */
+async function detectInstalledBrowsers() {
+  // 用 .NET Registry API 而不是 PowerShell 注册表 Provider：后者在部分机器上枚举会长时间卡住。
+  const output = await runPowerShell(`
+$ErrorActionPreference = 'SilentlyContinue'
+$hives = @(
+  @('HKCU', [Microsoft.Win32.Registry]::CurrentUser),
+  @('HKLM', [Microsoft.Win32.Registry]::LocalMachine)
+)
+foreach ($pair in $hives) {
+  $root = $pair[1].OpenSubKey('Software\\Clients\\StartMenuInternet')
+  if (-not $root) { continue }
+  foreach ($name in $root.GetSubKeyNames()) {
+    $cmdKey = $root.OpenSubKey($name + '\\shell\\open\\command')
+    if (-not $cmdKey) { continue }
+    $cmd = $cmdKey.GetValue('')
+    if ($cmd) { Write-Output $cmd }
+  }
+}
+foreach ($pair in $hives) {
+  $apps = $pair[1].OpenSubKey('Software\\RegisteredApplications')
+  if (-not $apps) { continue }
+  foreach ($name in $apps.GetValueNames()) {
+    $caps = $apps.GetValue($name)
+    if (-not $caps) { continue }
+    foreach ($hive in $hives) {
+      $uaKey = $hive[1].OpenSubKey($caps + '\\URLAssociations')
+      if (-not $uaKey) { continue }
+      $prog = $uaKey.GetValue('https')
+      if (-not $prog) { continue }
+      $cmdKey = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey($prog + '\\shell\\open\\command')
+      if (-not $cmdKey) { continue }
+      $cmd = $cmdKey.GetValue('')
+      if ($cmd) { Write-Output $cmd }
+    }
+  }
+}
+`)
+  return output
+    .split(/\r?\n/)
+    .map((line) => executableFromCommand(line.trim()))
+    .filter(Boolean)
+}
+
+async function browserCandidates() {
+  const state = await readStateFile()
+  const raw = []
+  if (process.env.NETWORK_BRIDGE_BROWSER) raw.push(process.env.NETWORK_BRIDGE_BROWSER)
+  if (typeof state.browser === 'string') raw.push(state.browser)
+  if (process.platform === 'win32') {
+    raw.push(await detectDefaultBrowser())
+    raw.push(...await detectInstalledBrowsers())
+  }
+  const seen = new Set()
+  return raw.filter((item) => {
+    if (!item) return false
+    const key = item.toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    try {
+      return existsSync(item)
+    } catch {
+      return false
+    }
+  })
+}
+
+function launchExecutable(executable) {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (ok) => {
+      if (settled) return
+      settled = true
+      resolve(ok)
+    }
+    try {
+      const child = spawn(executable, [], { detached: true, stdio: 'ignore', windowsHide: true })
+      child.once('error', () => finish(false))
+      child.once('spawn', () => {
+        child.unref()
+        finish(true)
+      })
+    } catch {
+      finish(false)
+    }
+  })
+}
+
+async function waitForExtension(ms) {
+  const deadline = Date.now() + ms
+  while (Date.now() < deadline) {
+    if (socket) return true
+    await sleep(250)
+  }
+  return socket !== null
+}
+
+/**
+ * 保证调用前浏览器侧已经连上：
+ * 1. 扩展可能只是 service worker 休眠，先等一个重连窗口；
+ * 2. 依次用「显式指定 → 上次连上的浏览器 → 系统默认浏览器 → 其它 https 处理器」启动，直到扩展连上。
+ */
+async function ensureBrowserForBridge() {
+  if (socket) return true
+  if (!AUTO_LAUNCH) return false
+  if (browserEnsureTask) return browserEnsureTask
+  const task = (async () => {
+    if (await waitForExtension(RECONNECT_GRACE_MS)) return true
+    const candidates = await browserCandidates()
+    for (const candidate of candidates) {
+      console.error(`[network-bridge] 尝试启动浏览器: ${candidate}`)
+      if (!(await launchExecutable(candidate))) continue
+      if (await waitForExtension(LAUNCH_WAIT_MS)) {
+        lastKnownBrowser = candidate
+        const state = await readStateFile()
+        await writeStateFile({ ...state, browser: candidate, updated_at: new Date().toISOString() })
+        return true
+      }
+    }
+    return socket !== null
+  })()
+  browserEnsureTask = task.finally(() => {
+    browserEnsureTask = null
+  })
+  return browserEnsureTask
+}
+
+void readStateFile().then((state) => {
+  if (typeof state.browser === 'string' && existsSync(state.browser)) lastKnownBrowser = state.browser
+})
 
 const wss = new WebSocketServer({ host: HOST, port: PORT })
 wss.on('connection', (ws, request) => {
@@ -53,6 +293,7 @@ wss.on('connection', (ws, request) => {
   }
   socket = ws
   connectedAt = Date.now()
+  if (AUTO_LAUNCH) void rememberConnectorBrowser(request.socket?.remotePort)
   ws.on('message', (raw) => {
     let message
     try {
@@ -98,6 +339,8 @@ function status() {
     port: PORT,
     extension_connected: socket !== null,
     ...(connectedAt ? { connected_at: new Date(connectedAt).toISOString() } : {}),
+    auto_launch: AUTO_LAUNCH,
+    ...(lastKnownBrowser ? { browser: lastKnownBrowser } : {}),
     ...(bindError ? { error: bindError } : {}),
   }
 }
@@ -230,9 +473,20 @@ async function executeStep(action, params) {
 }
 
 async function runActions(actions) {
-  const info = status()
+  let info = status()
   if (info.error) throw new Error(info.error)
-  if (!info.extension_connected) throw new Error('浏览器扩展未连接，无法执行浏览器操作')
+  if (!info.extension_connected && AUTO_LAUNCH) {
+    await ensureBrowserForBridge()
+    info = status()
+  }
+  if (!info.extension_connected) {
+    const hint = AUTO_LAUNCH
+      ? `已尝试自动启动浏览器但扩展仍未连上。请确认该浏览器已安装并启用 NetworkBridge 扩展，`
+        + `且扩展的 WebSocket 地址是 ws://${HOST}:${PORT}/ws/browser；`
+        + '也可以用 NETWORK_BRIDGE_BROWSER 指定浏览器可执行文件路径。'
+      : `请确认 Edge 已安装并启用 NetworkBridge 扩展，且扩展的 WebSocket 地址是 ws://${HOST}:${PORT}/ws/browser。`
+    throw new Error(`浏览器扩展未连接，无法执行浏览器操作。${hint}`)
+  }
   if (!Array.isArray(actions) || actions.length === 0) {
     throw new Error('actions 不能为空：请提供 [{action, ...}, ...]')
   }

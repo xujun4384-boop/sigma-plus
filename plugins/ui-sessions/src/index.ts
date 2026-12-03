@@ -217,7 +217,12 @@ const plugin: UiPluginDefinition = {
 
           const meta = document.createElement('span')
           meta.className = 'sessions-meta'
-          meta.textContent = [formatTime(session.updatedAt), `${session.messageCount} 条`]
+          // 轮数缺失（主进程产物比 UI 插件旧）时宁可不显示，也不要露出 undefined。
+          const turns = session.turnCount
+          meta.textContent = [
+            formatTime(session.updatedAt),
+            typeof turns === 'number' && turns > 0 ? `${turns} 轮` : '',
+          ]
             .filter(Boolean)
             .join(' · ')
 

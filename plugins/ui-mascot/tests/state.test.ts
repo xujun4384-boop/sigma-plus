@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { createMascotStateMachine, MASCOT_STATE } from '../src/state.ts'
+import { bindMascotToBridge, createMascotStateMachine, MASCOT_STATE } from '../src/state.ts'
 
 test('空闲时是待机', () => {
   const machine = createMascotStateMachine()
@@ -67,4 +67,91 @@ test('销毁后计时器不再触发回调', async () => {
   machine.destroy()
   await new Promise((resolve) => setTimeout(resolve, 60))
   assert.equal(count, 1)
+})
+
+test('工具事件把名称与参数转给气泡，取消订阅后不再转发', () => {
+  type EventListener = (payload: { event?: { type?: string; data?: unknown } }) => void
+  let emit: EventListener | undefined
+  const bridge = {
+    onAgentEvent: (listener: EventListener) => {
+      emit = listener
+      return () => { emit = undefined }
+    },
+  }
+  const seen: Array<[string, string]> = []
+  const machine = createMascotStateMachine()
+  const off = bindMascotToBridge(bridge, machine, {
+    toolStart(name, args) {
+      seen.push([name, String(args.file_path ?? '')])
+    },
+  })
+
+  emit?.({ event: { type: 'tool/start', data: { name: 'read', arguments: { file_path: 'a.ts' } } } })
+  assert.deepEqual(seen, [['read', 'a.ts']])
+  assert.equal(machine.state, MASCOT_STATE.typing)
+
+  off()
+  assert.equal(emit, undefined)
+  assert.equal(machine.state, MASCOT_STATE.typing)
+})
+
+test('审批请求让吉祥物进入等待并说明在等什么，处理完再继续', () => {
+  type ApprovalListener = (payload: { id?: string; title?: string; detail?: string }) => void
+  type SettledListener = (payload: { id?: string; answer?: string }) => void
+  let request: ApprovalListener | undefined
+  let settled: SettledListener | undefined
+  const bridge = {
+    approvals: {
+      onRequest: (listener: ApprovalListener) => {
+        request = listener
+        return () => {}
+      },
+      onSettled: (listener: SettledListener) => {
+        settled = listener
+        return () => {}
+      },
+    },
+  }
+
+  const seen: string[] = []
+  const machine = createMascotStateMachine()
+  const off = bindMascotToBridge(bridge, machine, {
+    waiting: (title) => { seen.push(title) },
+    resumed: () => { seen.push('继续') },
+  })
+
+  request?.({ title: '执行 npm test' })
+  assert.equal(machine.state, MASCOT_STATE.waiting)
+  assert.deepEqual(seen, ['执行 npm test'])
+
+  settled?.({ id: '1', answer: 'allow' })
+  assert.deepEqual(seen, ['执行 npm test', '继续'])
+
+  off()
+})
+
+test('工具进度和错误信息原样转给气泡', () => {
+  type EventListener = (payload: { event?: { type?: string; data?: unknown } }) => void
+  let emit: EventListener | undefined
+  const bridge = {
+    onAgentEvent: (listener: EventListener) => {
+      emit = listener
+      return () => {}
+    },
+  }
+  const progress: string[] = []
+  const errors: string[] = []
+  const machine = createMascotStateMachine({ alertHoldMs: 20 })
+  const off = bindMascotToBridge(bridge, machine, {
+    toolProgress: (_name, message) => { progress.push(message) },
+    error: (message) => { errors.push(message) },
+  })
+
+  emit?.({ event: { type: 'tool/progress', data: { name: 'mcp_echo', message: '准备回显' } } })
+  emit?.({ event: { type: 'error', data: { code: 'UNKNOWN', message: '连接超时' } } })
+
+  assert.deepEqual(progress, ['准备回显'])
+  assert.deepEqual(errors, ['连接超时'])
+  assert.equal(machine.state, MASCOT_STATE.alert)
+  off()
 })

@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import {
   Kernel,
-  countConversationMessages,
+  countConversationTurns,
   errorMessage,
   formatIssues,
   replayMessages,
@@ -389,6 +389,16 @@ const SIGMA_FILE_MIME: Record<string, string> = {
   '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
   '.ico': 'image/x-icon', '.avif': 'image/avif', '.svg': 'image/svg+xml',
 }
+/**
+ * 会话媒体文件名是 <hash>.<ext>：按扩展名还原 mediaType，
+ * 让界面不用再传一遍类型就能直接拼 data URL。
+ */
+function mediaTypeFromRef(ref: string): string {
+  const dot = ref.lastIndexOf('.')
+  if (dot < 0) return 'application/octet-stream'
+  return SIGMA_FILE_MIME[ref.slice(dot).toLowerCase()] ?? 'application/octet-stream'
+}
+
 /** 单次 Range 响应的最大字节数：太大 FFmpegDemuxer 会读错。 */
 const MAX_MEDIA_CHUNK = 4 * 1024 * 1024
 
@@ -1106,7 +1116,7 @@ function registerIpc(): void {
         ...(typeof meta?.model === 'string' ? { model: meta.model } : {}),
         ...(typeof meta?.provider === 'string' ? { provider: meta.provider } : {}),
         ...(events[events.length - 1]?.ts ? { updatedAt: events[events.length - 1]?.ts } : {}),
-        messageCount: countConversationMessages(messages),
+        turnCount: countConversationTurns(messages),
         status: activeRuns.some((run) => run.sessionId === id) ? 'running' : sessionTurnStatus(events),
         ...(firstUser && typeof firstUser.content === 'string'
           ? { title: clipTitle(firstUser.content) }
@@ -1201,6 +1211,23 @@ function registerIpc(): void {
       id,
       ...(typeof meta?.cwd === 'string' ? { cwd: meta.cwd, isCurrentWorkspace: samePath(meta.cwd, workspaceRoot) } : {}),
       messages,
+    }
+  })
+
+  // 会话里的图片只存媒体引用（日志里是 ref），界面回放时按 ref 取回字节。
+  ipcMain.handle('sigma:sessions:media', async (_event, payload: unknown) => {
+    const data = payload as { sessionId?: unknown; ref?: unknown } | undefined
+    const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : ''
+    const ref = typeof data?.ref === 'string' ? data.ref : ''
+    if (!kernel || !sessionId || !ref) return undefined
+    try {
+      const handle = await kernel.sessions.open(sessionId)
+      const bytes = await handle.loadMedia(ref)
+      if (!bytes) return undefined
+      return { mediaType: mediaTypeFromRef(ref), base64: Buffer.from(bytes).toString('base64') }
+    } catch {
+      // 会话已删除、ref 越界都按「取不到」处理：界面降级成文件名，不报错。
+      return undefined
     }
   })
 
@@ -2087,8 +2114,16 @@ function userSearchText(text: string): string {
   return lines.slice(index).join('\n').trimStart()
 }
 
+/** 早期版本的后台命令回执没写 source，只能按前缀兜底：它们同样不是用户输入。 */
+const LEGACY_SHELL_NOTICE = /^\s*\[(?:后台命令已结束|命令已结束)\]/u
+
 function messageSearchParts(message: SearchMessage): Array<{ blockIndex: number; text: string }> {
   if (message.source?.kind !== undefined) return []
+  if (message.role === 'user'
+    && typeof message.content === 'string'
+    && LEGACY_SHELL_NOTICE.test(message.content)) {
+    return []
+  }
   if (message.role === 'user') {
     const text = typeof message.content === 'string'
       ? message.content

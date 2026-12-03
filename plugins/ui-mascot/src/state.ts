@@ -38,6 +38,7 @@ export const EVENT = {
   turnStart: 'turn/start',
   turnEnd: 'turn/end',
   toolStart: 'tool/start',
+  toolProgress: 'tool/progress',
   toolResult: 'tool/result',
   error: 'error',
 }
@@ -223,42 +224,144 @@ export function createMascotStateMachine(options: MascotStateMachineOptions = {}
 }
 
 /**
- * 把宿主桥接事件接到状态机上。
+ * 事件 → 气泡文案的出口。
  *
- * @param {object} bridge  preload 暴露的 window.sigma（可能缺某些方法）
- * @param {ReturnType<typeof createMascotStateMachine>} machine
- * @returns {() => void} 取消订阅
+ * 表情由状态机决定，气泡只需要「人话」：把事件里已经有的结构化数据
+ * （工具名、参数、progress、错误信息、结束原因）交给调用方去组织语言。
  */
+export interface MascotActivitySink {
+  turnStart?(): void
+  reasoning?(): void
+  text?(): void
+  toolStart?(name: string, args: Record<string, unknown>): void
+  toolProgress?(name: string, message: string): void
+  toolResult?(name: string, ok: boolean): void
+  error?(message: string): void
+  turnEnd?(reason: string): void
+  /** 等待审批 / 等待用户回答。 */
+  waiting?(title: string): void
+  /** 等待结束，继续处理。 */
+  resumed?(): void
+}
+
+/** 审批桥的最小形状：只关心「有人要确认」和「确认完了」。 */
+export interface MascotApprovalLike {
+  onRequest?(listener: (request: { id?: string; title?: string; detail?: string }) => void): (() => void) | undefined
+  onSettled?(listener: (payload: { id?: string; answer?: string }) => void): (() => void) | undefined
+}
+
+/** 提问桥的最小形状。 */
+export interface MascotQuestionLike {
+  onRequest?(listener: (request: {
+    id?: string
+    questions?: Array<{ question?: string; header?: string }>
+  }) => void): (() => void) | undefined
+  onSettled?(listener: (result: unknown) => void): (() => void) | undefined
+}
+
 /** 宿主桥接的最小形状：只用到事件订阅，测试时可传空对象。 */
 export interface MascotBridgeLike {
   onAgentDelta?(listener: (payload: { delta?: { kind?: string } }) => void): (() => void) | undefined
-  onAgentEvent?(listener: (payload: { event?: { type?: string } }) => void): (() => void) | undefined
+  onAgentEvent?(listener: (payload: { event?: { type?: string; data?: unknown } }) => void): (() => void) | undefined
+  approvals?: MascotApprovalLike
+  questions?: MascotQuestionLike
 }
 
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
+}
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+/**
+ * 把宿主桥接事件接到状态机上（可选同时转发给气泡）。
+ *
+ * @param {object} bridge  preload 暴露的 window.sigma（可能缺某些方法）
+ * @param {ReturnType<typeof createMascotStateMachine>} machine
+ * @param {MascotActivitySink} activity  气泡文案的接收方
+ * @returns {() => void} 取消订阅
+ */
 export function bindMascotToBridge(
   bridge: MascotBridgeLike | undefined,
   machine: MascotStateMachine,
+  activity?: MascotActivitySink,
 ): () => void {
   const offs: Array<() => void> = []
 
   const offDelta = bridge?.onAgentDelta?.((payload: { delta?: { kind?: string } }) => {
     const kind = payload?.delta?.kind
     if (kind === 'text' || kind === 'reasoning') machine.onDelta(kind)
+    if (kind === 'reasoning') activity?.reasoning?.()
+    if (kind === 'text') activity?.text?.()
   })
   if (offDelta) offs.push(offDelta)
 
-  const offEvent = bridge?.onAgentEvent?.((payload: { event?: { type?: string } }) => {
+  const offEvent = bridge?.onAgentEvent?.((payload: { event?: { type?: string; data?: unknown } }) => {
     const type = payload?.event?.type
+    const data = asRecord(payload?.event?.data)
     switch (type) {
-      case EVENT.turnStart: machine.onTurnStart(); break
-      case EVENT.toolStart: machine.onToolStart(); break
-      case EVENT.toolResult: machine.onToolResult(); break
-      case EVENT.error: machine.onError(); break
-      case EVENT.turnEnd: machine.onTurnEnd(); break
-      default: break
+      case EVENT.turnStart:
+        machine.onTurnStart()
+        activity?.turnStart?.()
+        break
+      case EVENT.toolStart: {
+        machine.onToolStart()
+        const name = asString(data.name)
+        activity?.toolStart?.(name, asRecord(data.arguments))
+        break
+      }
+      case EVENT.toolProgress: {
+        const message = asString(data.message)
+        if (message) activity?.toolProgress?.(asString(data.name), message)
+        break
+      }
+      case EVENT.toolResult:
+        machine.onToolResult()
+        activity?.toolResult?.(asString(data.name), data.ok !== false)
+        break
+      case EVENT.error:
+        machine.onError()
+        activity?.error?.(asString(data.message) || '未知错误')
+        break
+      case EVENT.turnEnd:
+        machine.onTurnEnd()
+        activity?.turnEnd?.(asString(data.reason))
+        break
+      default:
+        break
     }
   })
   if (offEvent) offs.push(offEvent)
+
+  // 审批 / 提问：吉祥物切到「等待」，气泡说明在等什么。
+  const offApproval = bridge?.approvals?.onRequest?.((request) => {
+    machine.onWaiting(true)
+    activity?.waiting?.(asString(request?.title) || '有一项操作需要你确认')
+  })
+  if (offApproval) offs.push(offApproval)
+
+  const offApprovalSettled = bridge?.approvals?.onSettled?.(() => {
+    machine.onWaiting(false)
+    activity?.resumed?.()
+  })
+  if (offApprovalSettled) offs.push(offApprovalSettled)
+
+  const offQuestion = bridge?.questions?.onRequest?.((request) => {
+    const first = request?.questions?.[0]
+    machine.onWaiting(true)
+    activity?.waiting?.(asString(first?.header) || asString(first?.question) || '有个问题需要你回答')
+  })
+  if (offQuestion) offs.push(offQuestion)
+
+  const offQuestionSettled = bridge?.questions?.onSettled?.(() => {
+    machine.onWaiting(false)
+    activity?.resumed?.()
+  })
+  if (offQuestionSettled) offs.push(offQuestionSettled)
 
   return () => {
     for (const off of offs) {

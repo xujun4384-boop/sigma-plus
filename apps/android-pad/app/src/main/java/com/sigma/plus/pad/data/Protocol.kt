@@ -79,7 +79,8 @@ data class SessionSummary(
     val updatedAt: String,
     /** 电脑端格式化好的展示时间：手机直接显示，不自行换算时区。 */
     val updatedAtLabel: String? = null,
-    val messageCount: Int,
+    /** 对话轮数：一条用户输入算一轮，不含模型的过程旁白。 */
+    val turnCount: Int,
     val status: SessionStatus = SessionStatus.Interrupted,
     val model: String?,
     val provider: String?,

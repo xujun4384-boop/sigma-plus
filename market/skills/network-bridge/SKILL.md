@@ -107,7 +107,14 @@ whenToUse: 需要在网页上完成交互（搜索、填表、提交、登录、
 
 ## 连接排查
 
+调用 `network_bridge` 时如果扩展未连接，服务端会自动拉起浏览器后再执行（`NETWORK_BRIDGE_AUTO_LAUNCH=1` 时）：
+
+1. 先在重连窗口内等待扩展自己连上（浏览器已开着但扩展 service worker 休眠时不必新开窗口）；
+2. 仍无连接则依次尝试：`NETWORK_BRIDGE_BROWSER` 指定路径 → 上次实际连上的浏览器 → 系统默认浏览器 → 系统注册的其它可打开网页的浏览器（Windows 默认程序 / RegisteredApplications，不写死浏览器名称与路径）；
+3. 哪个浏览器连上就记住哪个，下次优先用它，不依赖浏览器名称或安装路径。
+
 扩展连不上时先调用 `network_bridge_status`：
 
-- `extension_connected=false`：确认 Edge 已启用 NetworkBridge 扩展，且扩展里的 WebSocket 地址是 `ws://127.0.0.1:8765/ws/browser`。
+- `extension_connected=false`：确认该浏览器已启用 NetworkBridge 扩展，且扩展里的 WebSocket 地址是 `ws://127.0.0.1:8765/ws/browser`；`browser` 字段会显示上次连上的浏览器。
+- 多浏览器共存、自动拉起总选错时：用环境变量 `NETWORK_BRIDGE_BROWSER` 指定浏览器可执行文件路径。
 - 返回端口占用错误：可能 Sigma 副本后端正在运行，先关闭它；或在 MCP 设置里改 `NETWORK_BRIDGE_PORT` 并同步修改扩展地址。

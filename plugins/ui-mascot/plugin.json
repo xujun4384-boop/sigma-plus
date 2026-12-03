@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "kind": "ui",
   "runtime": "browser",
-  "description": "会随任务状态变换表情的桌面吉祥物，可拖动摆放并记住位置",
+  "description": "会随任务状态变换表情、用气泡说明当前在做什么的桌面吉祥物，可拖动摆放并记住位置",
   "entry": "./src/index.ts",
   "permissions": []
 }

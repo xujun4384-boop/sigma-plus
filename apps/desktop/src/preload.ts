@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('sigma', {
   listDir: (path: string) => ipcRenderer.invoke('sigma:fs:list', { path }),
   readFile: (path: string) => ipcRenderer.invoke('sigma:fs:read', { path }),
   readFileAsBase64: (path: string) => ipcRenderer.invoke('sigma:fs:read-base64', { path }),
+  readSessionMedia: (sessionId: string, ref: string) =>
+    ipcRenderer.invoke('sigma:sessions:media', { sessionId, ref }),
   getFileUrl: (path: string) => ipcRenderer.invoke('sigma:fs:get-url', { path }),
   writeFile: (path: string, content: string) => ipcRenderer.invoke('sigma:fs:write', { path, content }),
   convertPptxToImages: (path: string) => ipcRenderer.invoke('sigma:fs:convert-pptx', { path }),

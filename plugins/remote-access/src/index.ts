@@ -18,7 +18,7 @@ import type {
 } from '@sigma-plus/core'
 import { AgentBridge, SessionBusyError, type AgentRuntimeEvent, type WorkspaceService } from './agent-bridge.ts'
 import type { EventBus } from '@sigma-plus/core'
-import { countConversationMessages, replayMessages } from '@sigma-plus/core'
+import { countConversationTurns, replayMessages } from '@sigma-plus/core'
 import type { AuthResult, DispatchContext, PairOutcome } from './client-session.ts'
 import { RemoteError, errorMessage } from './errors.ts'
 import { RemoteHub } from './hub.ts'
@@ -169,6 +169,9 @@ interface SessionSummary {
   updatedAt: string
   /** 电脑端按自己的时区格式化好的展示时间，手机直接显示，不再自行换算。 */
   updatedAtLabel: string
+  /** 对话轮数：一条用户输入算一轮。 */
+  turnCount: number
+  /** 兼容旧版手机客户端：与 turnCount 同值（旧版本按「条」展示）。 */
   messageCount: number
   /** 正在运行 / 最近一轮完成 / 中断 / 失败：由运行登记与持久事件共同决定。 */
   status: SessionTurnStatus
@@ -887,7 +890,8 @@ async function listSessions(
       title: sessionTitle(events),
       updatedAt,
       updatedAtLabel: formatSessionTime(updatedAt),
-      messageCount: countMessages(events),
+      turnCount: countTurns(events),
+      messageCount: countTurns(events),
       status: runningSessions.has(id) ? 'running' : sessionTurnStatus(events),
       ...(typeof meta.model === 'string' ? { model: meta.model } : {}),
       ...(typeof meta.provider === 'string' ? { provider: meta.provider } : {}),
@@ -1088,9 +1092,9 @@ function messageText(message: Record<string, unknown>): string | undefined {
   return text || undefined
 }
 
-/** 与桌面会话列表同一套口径：只数用户输入和助手可见回复。 */
-function countMessages(events: readonly SessionEvent[]): number {
-  return countConversationMessages(replayMessages(events))
+/** 与桌面会话列表同一套口径：一条用户输入算一轮，不含模型的过程旁白。 */
+function countTurns(events: readonly SessionEvent[]): number {
+  return countConversationTurns(replayMessages(events))
 }
 
 /**

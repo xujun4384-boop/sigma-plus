@@ -634,9 +634,12 @@ export function createCompletionHook(registry: ShellRegistry): BeforeStepHook {
     beforeStep({ sessionId }): LlmMessage[] | undefined {
       const done = registry.drainCompleted(sessionId)
       if (done.length === 0) return undefined
+      // 必须带 source.kind：这是宿主注入的后台回执，不是用户发言。
+      // 少了它，聊天界面会把它画成用户气泡，并顺带把当前这一轮切断（endTurn）。
       return done.map((shell) => ({
         role: 'user' as const,
-        content: `[命令已结束] ${shell.command}\n${render(shell.read(), shell.id)}`,
+        content: `<system-reminder>\n[后台命令已结束] ${shell.command}\n${render(shell.read(), shell.id)}\n</system-reminder>`,
+        source: { kind: 'shell-completion' },
       }))
     },
   }

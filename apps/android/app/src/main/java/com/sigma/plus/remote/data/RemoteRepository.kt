@@ -871,13 +871,14 @@ class RemoteRepository(
         val id = obj.str("id") ?: return null
         val title = obj.str("title")?.takeIf { it.isNotBlank() } ?: "新会话"
         val updatedAt = obj.str("updatedAt") ?: ""
-        val messageCount = obj.int("messageCount") ?: 0
+        // 新协议给 turnCount；旧服务端只有 messageCount（旧口径按条），退回它保持可用。
+        val turnCount = obj.int("turnCount") ?: obj.int("messageCount") ?: 0
         return SessionSummary(
             id = id,
             title = title,
             updatedAt = updatedAt,
             updatedAtLabel = obj.str("updatedAtLabel")?.takeIf { it.isNotBlank() },
-            messageCount = messageCount,
+            turnCount = turnCount,
             status = parseSessionStatus(obj.str("status")),
             model = obj.str("model"),
             provider = obj.str("provider"),
@@ -1224,13 +1225,20 @@ class RemoteRepository(
         return turn.copy(steps = steps)
     }
 
+    /** 无 source 标记的历史后台命令回执：按固定前缀识别，避免被当成用户发言。 */
+    private val hostShellNotice = Regex("^\\s*\\[(?:后台命令已结束|命令已结束)\\]")
+
+    private fun isHostShellNotice(text: String): Boolean = hostShellNotice.containsMatchIn(text)
+
     private fun applyMessage(chat: ChatState, message: JsonObject, at: Long): ChatState {
         val role = message.str("role") ?: return chat
         return when (role) {
             // source 标记的是宿主注入的上下文消息（如技能目录、回合预算），不对用户展示。
             "user" -> {
                 val text = messageText(message)
-                if (text.isBlank() || message["source"] != null) return chat
+                // 早期版本的后台命令回执没写 source：它们同样不是用户输入，
+                // 否则会把正在进行的这一轮切断，看起来像任务中途重启。
+                if (text.isBlank() || message["source"] != null || isHostShellNotice(text)) return chat
                 val closed = closePreviousTurn(chat, at)
                 closed.replaceLast(closed.turns.last().copy(user = text))
             }

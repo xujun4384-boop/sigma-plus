@@ -221,8 +221,15 @@ test('没人取结果的进程结束后，下一步会把结果送回会话', as
   const injected = await hook.beforeStep(step)
 
   assert.ok(injected && injected.length === 1)
-  assert.match(injected[0]?.role === 'user' ? injected[0].content : '', /命令已结束/u)
-  assert.match(injected[0]?.role === 'user' ? injected[0].content : '', /late/u)
+  const notice = injected[0]
+  const noticeText = notice?.role === 'user' ? notice.content : ''
+  assert.match(noticeText, /命令已结束/u)
+  assert.match(noticeText, /late/u)
+  // 宿主注入的后台回执必须带来源标记：聊天界面靠它决定不画成用户气泡、不切断当前轮。
+  assert.equal(notice?.source?.kind, 'shell-completion')
+  // 用 system-reminder 包裹，模型不会把它误当成新的用户指令。
+  assert.match(noticeText, /^<system-reminder>/u)
+  assert.match(noticeText, /<\/system-reminder>$/u)
   // 已经送达过，不再重复注入。
   assert.equal(await hook.beforeStep(step), undefined)
 })

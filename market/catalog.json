@@ -424,7 +424,8 @@
             ],
             "env": {
               "NETWORK_BRIDGE_PORT": "8765",
-              "NETWORK_BRIDGE_TIMEOUT_MS": "60000"
+              "NETWORK_BRIDGE_TIMEOUT_MS": "60000",
+              "NETWORK_BRIDGE_AUTO_LAUNCH": "1"
             }
           }
         },

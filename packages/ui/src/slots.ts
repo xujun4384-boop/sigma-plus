@@ -196,7 +196,11 @@ export interface UiSessionSummary {
   provider?: string
   /** 最后一条事件的时间（ISO）。 */
   updatedAt?: string
-  messageCount: number
+  /**
+   * 对话轮数：一条用户输入算一轮，不含模型的过程旁白。
+   * 可选：主进程产物比 UI 插件旧时拿不到这个字段，插件要自行兜底。
+   */
+  turnCount?: number
   /** 第一条用户消息的截断摘要，用作标题。 */
   title?: string
   /** 最新一轮的收尾状态：正常完成 / 中断 / 失败。 */
@@ -342,6 +346,14 @@ export interface UiHostBridge {
   readFile?(path: string): Promise<UiFileContent>
   /** 读二进制文件为 base64（用于 DOCX / XLSX / 图片预览）。 */
   readFileAsBase64?(path: string): Promise<{ path: string; base64: string }>
+  /**
+   * 读会话里的媒体（图片等）：会话日志只存引用，回放时要按 ref 取回字节。
+   * 取不到返回空，调用方自行降级。
+   */
+  readSessionMedia?(
+    sessionId: string,
+    ref: string,
+  ): Promise<{ mediaType: string; base64: string } | undefined>
   /** 给 PDF / 视频 / 音频返回可直接加载的媒体 URL（本地 http + Range）。 */
   getFileUrl?(path: string): Promise<{ url: string }>
   /** 写文本文件（编辑器保存）。 */

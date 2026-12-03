@@ -425,9 +425,9 @@ private fun SessionCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (session.messageCount > 0) {
+                    if (session.turnCount > 0) {
                         Text(
-                            text = " · ${session.messageCount} 条消息",
+                            text = " · ${session.turnCount} 轮",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

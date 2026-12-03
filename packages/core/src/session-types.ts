@@ -93,24 +93,29 @@ export function replayMessages(events: readonly SessionEvent[]): LlmMessage[] {
   return messages
 }
 
+/** 早期版本的后台命令回执没有 source 标记，按固定前缀识别，不能算成用户输入。 */
+const LEGACY_HOST_NOTICE = /^\s*\[(?:后台命令已结束|命令已结束)\]/u
+
+/** 这条用户消息是不是宿主注入的（只给模型看，不属于对话）。 */
+function isHostInjected(message: LlmMessage): boolean {
+  if (message.source?.kind !== undefined) return true
+  if (message.role !== 'user' || typeof message.content !== 'string') return false
+  return LEGACY_HOST_NOTICE.test(message.content)
+}
+
 /**
- * 对话消息条数：只有用户输入和助手可见回复算一条。
- * 系统提示、工具结果、纯工具调用的助手消息、宿主注入的上下文都不属于对话内容，
- * 所以会话列表不再用日志条数当消息数。
+ * 对话轮数：一条用户输入就是一轮。
+ *
+ * 不能数消息条数，也不能数助手的可见回复：一轮任务里模型会先输出几段过程旁白、
+ * 再调工具、最后才给结论，按条数算会把一轮放大成十几条。
+ * 系统提示、工具结果、宿主注入的上下文同样不属于对话内容。
  */
-export function countConversationMessages(messages: readonly LlmMessage[]): number {
-  let count = 0
+export function countConversationTurns(messages: readonly LlmMessage[]): number {
+  let turns = 0
   for (const message of messages) {
-    // 宿主注入的消息只给模型看，界面也不展示。
-    if (message.source?.kind !== undefined) continue
-    if (message.role === 'user') {
-      count += 1
-      continue
-    }
-    if (message.role !== 'assistant') continue
-    if (message.content.some((block) => block.type === 'text' && block.text.trim() !== '')) {
-      count += 1
-    }
+    if (message.role !== 'user') continue
+    if (isHostInjected(message)) continue
+    turns += 1
   }
-  return count
+  return turns
 }
