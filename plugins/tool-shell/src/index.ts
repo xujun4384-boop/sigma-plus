@@ -383,6 +383,7 @@ export function createShellService(
           title: '执行命令需要批准',
           detail: `${command}\n目录: ${request.cwd}`,
           reason: decision.reason,
+          ...(request.sessionId ? { sessionId: request.sessionId } : {}),
           ...(request.signal === undefined ? {} : { signal: request.signal }),
         })
         if (answer !== 'allowed-once') {

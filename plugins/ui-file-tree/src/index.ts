@@ -15,6 +15,56 @@ const STYLE = `
 .ft-status:empty { display:none; }
 .ft-tree { flex:1; min-height:0; overflow:auto; padding-bottom:8px; }
 
+.ft-tree[hidden], .ft-results[hidden] { display:none; }
+.ft-search { display:flex; align-items:center; gap:4px; padding:0 0 6px; }
+.ft-search[hidden] { display:none; }
+/* 输入期间这一行的宽度必须恒定：IME 组合中改宽度会打断候选，导致字符错位。 */
+.ft-search-input {
+  flex:1 1 0; width:0; min-width:0; height:26px; box-sizing:border-box; padding:0 8px;
+  border:1px solid var(--border); border-radius:6px;
+  background:var(--surface); color:var(--text); font:inherit; font-size:12px; outline:none;
+  appearance:none; -webkit-appearance:none;
+}
+.ft-search-input::-webkit-search-cancel-button,
+.ft-search-input::-webkit-search-decoration { display:none; }
+.ft-search-input:focus { border-color:var(--brand); }
+.ft-search-mode {
+  flex:0 0 78px; width:78px; height:26px; box-sizing:border-box; padding:0 2px;
+  border:1px solid var(--border); border-radius:6px;
+  background:var(--surface); color:var(--text-muted); font:inherit; font-size:12px; outline:none;
+}
+.ft-search-mode:focus { border-color:var(--brand); }
+
+.ft-results { flex:1; min-height:0; overflow:auto; padding-bottom:8px; }
+.ft-results[hidden] { display:none; }
+/* 计数放在结果区里，不与输入框同处一行，避免打字时挤压输入框。 */
+.ft-results-info {
+  padding:0 6px 4px; font-size:11px; color:var(--text-muted);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.ft-results-info:empty { display:none; }
+.ft-hit-list { display:flex; flex-direction:column; }
+.ft-hit {
+  display:flex; flex-direction:column; gap:2px; width:100%; padding:4px 6px; border:0; border-radius:6px;
+  background:none; color:var(--text-muted); font:inherit; text-align:left; cursor:pointer;
+}
+.ft-hit:hover, .ft-hit.selected { background:rgba(255,255,255,.05); color:var(--text); }
+.ft-hit.selected { background:var(--brand-soft); }
+.ft-hit-head { display:flex; align-items:center; gap:4px; min-width:0; }
+.ft-hit-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); }
+.ft-hit-path {
+  flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-size:11px; color:var(--text-muted); text-align:right;
+}
+.ft-hit-lines { display:flex; flex-direction:column; gap:1px; padding-left:18px; }
+.ft-hit-line { display:flex; gap:6px; min-width:0; font-size:11px; }
+.ft-hit-no { flex-shrink:0; color:var(--text-muted); font-variant-numeric:tabular-nums; }
+.ft-hit-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:pre; }
+.ft-hit mark, .ft-hit-name mark {
+  background:none; color:var(--brand-text); font-weight:600; padding:0;
+}
+.ft-empty { padding:10px 6px; font-size:12px; color:var(--text-muted); }
+
 .ft-root { margin-bottom:2px; }
 .ft-root > summary { display:flex; align-items:center; gap:6px; padding:4px 6px; cursor:pointer; border-radius:6px; list-style:none; color:var(--text); }
 .ft-root > summary::-webkit-details-marker { display:none; }
@@ -184,14 +234,50 @@ const plugin: UiPluginDefinition = {
       refreshButton.type = 'button'
       refreshButton.className = 'ft-btn'
       refreshButton.textContent = '刷新'
-      actions.append(chooseButton, addButton, refreshButton)
+      const searchButton = document.createElement('button')
+      searchButton.type = 'button'
+      searchButton.className = 'ft-btn ft-search-toggle'
+      searchButton.textContent = '搜索'
+      searchButton.title = '按文件名或文件内容模糊查找（Ctrl/⌘ + F）'
+      actions.append(chooseButton, addButton, searchButton, refreshButton)
       head.append(actions)
+
+      const searchBar = document.createElement('div')
+      searchBar.className = 'ft-search'
+      searchBar.hidden = true
+      const searchInput = document.createElement('input')
+      searchInput.type = 'text'
+      searchInput.className = 'ft-search-input'
+      searchInput.placeholder = '输入文件名或内容关键字…'
+      searchInput.spellcheck = false
+      searchInput.autocomplete = 'off'
+      searchInput.setAttribute('aria-label', '搜索文件')
+      const searchMode = document.createElement('select')
+      searchMode.className = 'ft-search-mode'
+      searchMode.title = '搜索范围'
+      for (const [value, label] of [['both', '名称+内容'], ['name', '仅名称'], ['content', '仅内容']] as const) {
+        const option = document.createElement('option')
+        option.value = value
+        option.textContent = label
+        searchMode.append(option)
+      }
+      searchBar.append(searchInput, searchMode)
+
+      const results = document.createElement('div')
+      results.className = 'ft-results'
+      results.hidden = true
+      /** 结果区顶部的计数/进度说明；不在搜索行里，避免打字时改变输入框宽度。 */
+      const searchCount = document.createElement('div')
+      searchCount.className = 'ft-results-info'
+      const hitList = document.createElement('div')
+      hitList.className = 'ft-hit-list'
+      results.append(searchCount, hitList)
 
       const status = document.createElement('p')
       status.className = 'ft-status'
       const tree = document.createElement('div')
       tree.className = 'ft-tree'
-      rootEl.append(head, status, tree)
+      rootEl.append(head, searchBar, status, tree, results)
       mount.append(rootEl)
 
       if (!bridge?.listDir) {
@@ -615,6 +701,14 @@ const plugin: UiPluginDefinition = {
           panel.append(
             menuItem('新建文件', () => { openCreateModal('file', target.dirPath) }),
             menuItem('新建文件夹', () => { openCreateModal('folder', target.dirPath) }),
+            menuItem('添加到对话', () => {
+              context.events.emit('chat/attach', {
+                path: target.absolute,
+                name: target.name,
+                isDirectory: true,
+              })
+              notify('已添加文件夹到对话')
+            }),
             csep(),
             menuItem('在文件夹中显示', () => { void showInFolder(target.absolute) }),
             menuItem('复制路径', () => { void copyPath(target.absolute) }),
@@ -947,6 +1041,322 @@ const plugin: UiPluginDefinition = {
         }
       }
 
+      // ── 模糊查找（文件名 / 文件内容）──
+      // 全部走宿主已有的 listDir / readFile，不新增任何 IPC，基座保持不动。
+
+      /** 单个命中：一条文件记录（含若干匹配行）。 */
+      interface SearchHit {
+        root: RootNode
+        /** 打开预览用的路径（与树里一致） */
+        openPath: string
+        name: string
+        /** 相对所属根的展示路径 */
+        display: string
+        /** 名称/路径是否命中 */
+        byName: boolean
+        /** 命中行（1 起算的行号 + 片段） */
+        lines: Array<{ no: number; text: string }>
+      }
+
+      let searchToken = 0
+      let searchTimer: number | undefined
+      let searchHits: SearchHit[] = []
+      let searchSelected = -1
+      let searchOpen = false
+      /** 输入法组合中（拼音未上屏）：此时不触发搜索，避免重排打断候选。 */
+      let composing = false
+
+      const cancelSearch = (): void => {
+        searchToken += 1
+        if (searchTimer !== undefined) {
+          window.clearTimeout(searchTimer)
+          searchTimer = undefined
+        }
+      }
+
+      /** 进度说明只写进结果区顶部，不动搜索行。 */
+      const setSearchInfo = (message: string): void => {
+        searchCount.textContent = message
+      }
+
+      const renderSearchStatus = (message: string): void => {
+        hitList.replaceChildren()
+        setSearchInfo('')
+        if (message) {
+          const empty = document.createElement('div')
+          empty.className = 'ft-empty'
+          empty.textContent = message
+          hitList.append(empty)
+        }
+      }
+
+      const highlightInto = (target: HTMLElement, text: string, needle: string): void => {
+        if (!needle) {
+          target.textContent = text
+          return
+        }
+        const lower = text.toLowerCase()
+        const key = needle.toLowerCase()
+        let index = 0
+        let at = lower.indexOf(key, index)
+        if (at < 0) {
+          target.textContent = text
+          return
+        }
+        while (at >= 0) {
+          if (at > index) target.append(text.slice(index, at))
+          const mark = document.createElement('mark')
+          mark.textContent = text.slice(at, at + key.length)
+          target.append(mark)
+          index = at + key.length
+          at = lower.indexOf(key, index)
+        }
+        if (index < text.length) target.append(text.slice(index))
+      }
+
+      const openHit = (hit: SearchHit): void => {
+        setActive(hit.openPath)
+        context.events.emit('file/open', { path: hit.openPath, name: hit.name })
+      }
+
+      const renderHits = (): void => {
+        hitList.replaceChildren()
+        setSearchInfo(searchHits.length > 0 ? `${searchHits.length} 个文件` : '')
+        if (searchHits.length === 0) {
+          const empty = document.createElement('div')
+          empty.className = 'ft-empty'
+          empty.textContent = '没有匹配的文件'
+          hitList.append(empty)
+          return
+        }
+        searchHits.forEach((hit, index) => {
+          const row = document.createElement('button')
+          row.type = 'button'
+          row.className = `ft-hit${index === searchSelected ? ' selected' : ''}`
+          const headRow = document.createElement('span')
+          headRow.className = 'ft-hit-head'
+          headRow.append(iconSpan(fileTypeStyle(hit.name)))
+          const name = document.createElement('span')
+          name.className = 'ft-hit-name'
+          if (hit.byName) highlightInto(name, hit.name, searchInput.value.trim())
+          else name.textContent = hit.name
+          const path = document.createElement('span')
+          path.className = 'ft-hit-path'
+          path.textContent = hit.display
+          headRow.append(name, path)
+          row.append(headRow)
+
+          if (hit.lines.length > 0) {
+            const lines = document.createElement('span')
+            lines.className = 'ft-hit-lines'
+            for (const line of hit.lines) {
+              const lineRow = document.createElement('span')
+              lineRow.className = 'ft-hit-line'
+              const no = document.createElement('span')
+              no.className = 'ft-hit-no'
+              no.textContent = String(line.no)
+              const text = document.createElement('span')
+              text.className = 'ft-hit-text'
+              highlightInto(text, line.text, searchInput.value.trim())
+              lineRow.append(no, text)
+              lines.append(lineRow)
+            }
+            row.append(lines)
+          }
+
+          row.addEventListener('click', () => {
+            searchSelected = index
+            for (const other of hitList.querySelectorAll('.ft-hit')) other.classList.remove('selected')
+            row.classList.add('selected')
+            openHit(hit)
+          })
+          hitList.append(row)
+        })
+      }
+
+      const runSearch = async (): Promise<void> => {
+        // 组合中一律不搜：任何重排都可能让候选窗与插入点错位（上次就是这里出的问题）。
+        if (composing) return
+        const query = searchInput.value.trim()
+        const mode = searchMode.value as 'both' | 'name' | 'content'
+        cancelSearch()
+        const token = searchToken
+        if (!query) {
+          searchHits = []
+          searchSelected = -1
+          renderSearchStatus('')
+          return
+        }
+        renderSearchStatus('搜索中…')
+
+        // 第一步：把候选文件全部列出来（目录遍历与读文件分开，名称模式完全不读文件）。
+        interface Candidate {
+          root: RootNode
+          openPath: string
+          name: string
+          display: string
+          byName: boolean
+        }
+        const candidates: Candidate[] = []
+        let scanned = 0
+        let truncated = false
+
+        const walk = async (root: RootNode, dir: string, depth: number): Promise<void> => {
+          if (token !== searchToken || disposed || truncated) return
+          if (depth > MAX_SEARCH_DEPTH) return
+          const entries = await bridge.listDir?.(dir) ?? []
+          if (token !== searchToken || disposed) return
+          for (const entry of entries) {
+            if (token !== searchToken || disposed || truncated) return
+            const logical = root.kind === 'workspace' ? entry.path : joinPath(root.base, entry.path)
+            if (entry.type === 'directory') {
+              if (SKIP_SEARCH_DIRS.has(entry.name)) continue
+              await walk(root, logical, depth + 1)
+              continue
+            }
+            scanned += 1
+            if (scanned > MAX_SEARCH_FILES) {
+              truncated = true
+              return
+            }
+            candidates.push({
+              root,
+              openPath: logical,
+              name: entry.name,
+              display: root.kind === 'workspace' ? entry.path : logical,
+              byName: mode !== 'content' && fuzzyScore(logical, query) >= 0,
+            })
+            if (scanned % 200 === 0) setSearchInfo(`已扫描 ${scanned} 个文件…`)
+          }
+        }
+
+        try {
+          for (const root of roots) await walk(root, root.kind === 'workspace' ? '' : root.base, 0)
+        } catch (error) {
+          if (token !== searchToken || disposed) return
+          renderSearchStatus(`搜索失败: ${errorText(error)}`)
+          return
+        }
+        if (token !== searchToken || disposed) return
+
+        // 第二步：内容匹配（小并发，读不到内容的文件直接算无命中）。
+        const hits: SearchHit[] = []
+        if (mode === 'name') {
+          for (const item of candidates) {
+            if (!item.byName) continue
+            hits.push({ ...item, lines: [] })
+          }
+        } else {
+          let cursor = 0
+          const worker = async (): Promise<void> => {
+            while (cursor < candidates.length) {
+              if (token !== searchToken || disposed) return
+              const index = cursor
+              cursor += 1
+              const item = candidates[index]
+              if (!item) continue
+              const lines = await matchLines(bridge.readFile, item.openPath, query)
+              if (!item.byName && lines.length === 0) continue
+              hits.push({ ...item, lines })
+              if (hits.length % 20 === 0) setSearchInfo(`命中 ${hits.length} 个文件…`)
+            }
+          }
+          await Promise.all(Array.from({ length: SEARCH_CONCURRENCY }, () => worker()))
+        }
+        if (token !== searchToken || disposed) return
+        if (hits.length > MAX_SEARCH_HITS) {
+          hits.length = MAX_SEARCH_HITS
+          truncated = true
+        }
+
+        hits.sort((left, right) => {
+          if (left.byName !== right.byName) return left.byName ? -1 : 1
+          const leftScore = fuzzyScore(left.display, query)
+          const rightScore = fuzzyScore(right.display, query)
+          if (leftScore !== rightScore) return rightScore - leftScore
+          return left.display.localeCompare(right.display)
+        })
+        searchHits = hits
+        searchSelected = hits.length > 0 ? 0 : -1
+        renderHits()
+        if (truncated) setSearchInfo(`${hits.length} 个文件（结果已截断）`)
+      }
+
+      const scheduleSearch = (): void => {
+        if (searchTimer !== undefined) window.clearTimeout(searchTimer)
+        searchTimer = window.setTimeout(() => {
+          searchTimer = undefined
+          void runSearch()
+        }, 260)
+      }
+
+      const setSearchOpen = (open: boolean): void => {
+        searchOpen = open
+        searchBar.hidden = !open
+        results.hidden = !open
+        tree.hidden = open
+        searchButton.textContent = open ? '收起' : '搜索'
+        if (open) {
+          // 不做 select()：全选会与输入法抢选区，组合中的字符容易落到光标前面。
+          searchInput.focus()
+          scheduleSearch()
+        } else {
+          cancelSearch()
+          composing = false
+          searchHits = []
+          searchSelected = -1
+          hitList.replaceChildren()
+          setSearchInfo('')
+        }
+      }
+
+      searchButton.addEventListener('click', () => setSearchOpen(!searchOpen))
+      // 输入法组合期间不触发搜索：重排结果会让候选窗与插入点错位。
+      searchInput.addEventListener('compositionstart', () => { composing = true })
+      searchInput.addEventListener('compositionend', () => {
+        composing = false
+        scheduleSearch()
+      })
+      searchInput.addEventListener('input', () => {
+        if (composing) return
+        scheduleSearch()
+      })
+      searchMode.addEventListener('change', () => { void runSearch() })
+      searchInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          setSearchOpen(false)
+          return
+        }
+        // 回车在拼音候选阶段属于输入法，不能拿去切结果。
+        if (event.key !== 'Enter' || composing || event.isComposing || searchHits.length === 0) return
+        event.preventDefault()
+        const step = event.shiftKey ? -1 : 1
+        searchSelected = (searchSelected + step + searchHits.length) % searchHits.length
+        const hit = searchHits[searchSelected]
+        if (!hit) return
+        for (const other of hitList.querySelectorAll('.ft-hit')) other.classList.remove('selected')
+        const row = hitList.children[searchSelected] as HTMLElement | undefined
+        row?.classList.add('selected')
+        row?.scrollIntoView({ block: 'nearest' })
+        openHit(hit)
+      })
+
+      const onGlobalKey = (event: KeyboardEvent): void => {
+        if (event.isComposing) return
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+          if (!rootEl.isConnected || rootEl.offsetParent === null) return
+          const active = document.activeElement
+          if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+            if (active !== searchInput) return
+          }
+          event.preventDefault()
+          if (!searchOpen) setSearchOpen(true)
+          else searchInput.focus()
+        }
+      }
+      document.addEventListener('keydown', onGlobalKey)
+
       // ── 根列表与刷新 ──
 
       const loadRoots = async (): Promise<void> => {
@@ -1049,6 +1459,15 @@ const plugin: UiPluginDefinition = {
         openPaths.clear()
         setActive(null)
         void reloadTree()
+        // 根列表变化后搜索范围也变了：重跑一次，或清空旧结果。
+        if (searchOpen) scheduleSearch()
+        else {
+          cancelSearch()
+          searchHits = []
+          searchSelected = -1
+          hitList.replaceChildren()
+          setSearchInfo('')
+        }
       })
 
       // 文件监听：只同步受影响的已展开目录。渲染视频时会短时间写入大量帧图片，
@@ -1095,6 +1514,8 @@ const plugin: UiPluginDefinition = {
       }
 
       const offFsChange = bridge.onFsChange?.((payload) => {
+        // 搜索打开时结果列表也要跟着磁盘变化重算（节流同上）。
+        if (searchOpen && searchInput.value.trim()) scheduleSearch()
         const paths = (payload as { paths?: unknown } | undefined)?.paths
         if (!Array.isArray(paths) || paths.length === 0) {
           scheduleSilentReload()
@@ -1118,6 +1539,8 @@ const plugin: UiPluginDefinition = {
         offOpen()
         offWorkspace()
         offFsChange?.()
+        cancelSearch()
+        document.removeEventListener('keydown', onGlobalKey)
         closeMenu()
         document.querySelectorAll('.ft-backdrop').forEach((el) => el.remove())
         removeStyle()
@@ -1127,8 +1550,86 @@ const plugin: UiPluginDefinition = {
   }],
 }
 
-function withExtension(name: string, ext: string): string {
-  const base = name.replace(/\.[^./\\]+$/u, '').replace(/[.\s]+$/u, '')
+// ── 模糊查找的全局限制与匹配规则 ──
+
+/** 递归扫描时最多看的文件数，超出就截断，避免在大仓库里把界面卡住。 */
+const MAX_SEARCH_FILES = 4000
+/** 最多返回的命中文件数。 */
+const MAX_SEARCH_HITS = 200
+/** 最多往下走的目录层数。 */
+const MAX_SEARCH_DEPTH = 12
+/** 每个文件最多展示的匹配行数。 */
+const MAX_MATCH_LINES = 3
+/** 匹配行的最大长度，超出截断。 */
+const MAX_MATCH_LINE_CHARS = 160
+/** 读文件内容时的并发数，兼顾速度与主进程负载。 */
+const SEARCH_CONCURRENCY = 6
+/** 只按名称查找时不必读文件内容；内容查找跳过这些目录。 */
+const SKIP_SEARCH_DIRS = new Set([
+  'node_modules', '.git', '.svn', '.hg', '.sigma-plus', '.sigma2.0', 'dist', 'build', 'out',
+  '.next', '.cache', '.venv', 'venv', '__pycache__', 'target', 'vendor', 'coverage',
+])
+
+/**
+ * 名称模糊匹配：支持子序列（`ftree` 命中 `ui-file-tree`）与连续子串。
+ * 命中返回分数（越大越相关），不命中返回 -1。
+ */
+function fuzzyScore(haystack: string, needle: string): number {
+  if (!needle) return 0
+  const text = haystack.toLowerCase()
+  const key = needle.toLowerCase()
+  const direct = text.indexOf(key)
+  if (direct >= 0) return 1000 - Math.min(direct, 500) + (key.length / Math.max(text.length, 1)) * 100
+
+  let score = 0
+  let cursor = 0
+  let streak = 0
+  for (const char of key) {
+    const at = text.indexOf(char, cursor)
+    if (at < 0) return -1
+    streak = at === cursor ? streak + 1 : 0
+    score += 10 + streak * 4 - Math.min(at - cursor, 20)
+    cursor = at + 1
+  }
+  return score
+}
+
+/** 判断一段文本是否视为可搜的文本（不含大量控制字符 / NUL）。 */
+function looksBinary(sample: string): boolean {
+  return /[\u0000-\u0008\u000E-\u001F]/u.test(sample)
+}
+/** 读文件并挑出匹配行；读不到（大文件 / 二进制 / 越权）一律当作无命中。 */
+async function matchLines(
+  readFile: ((path: string) => Promise<{ content: string }>) | undefined,
+  path: string,
+  needle: string,
+): Promise<Array<{ no: number; text: string }>> {
+  if (!readFile) return []
+  let content = ''
+  try {
+    const file = await readFile(path)
+    content = file?.content ?? ''
+  } catch {
+    return []
+  }
+  if (!content || looksBinary(content.slice(0, 2000))) return []
+  const key = needle.toLowerCase()
+  const found: Array<{ no: number; text: string }> = []
+  const lines = content.split(/\r?\n/u)
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? ''
+    if (!line.toLowerCase().includes(key)) continue
+    const trimmed = line.trim()
+    const at = trimmed.toLowerCase().indexOf(key)
+    const start = Math.max(0, at - 40)
+    const slice = trimmed.slice(start, start + MAX_MATCH_LINE_CHARS)
+    found.push({ no: index + 1, text: `${start > 0 ? '…' : ''}${slice}` })
+    if (found.length >= MAX_MATCH_LINES) break
+  }
+  return found
+}
+
+function withExtension(name: string, ext: string): string {  const base = name.replace(/\.[^./\\]+$/u, '').replace(/[.\s]+$/u, '')
   if (!ext) return base || name
   return `${base || 'untitled'}.${ext}`
 }

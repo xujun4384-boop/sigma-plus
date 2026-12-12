@@ -9,12 +9,12 @@ export const CHAT_SCRIPT = `(async () => {
   if (!input || !form) return 'NO_CHAT';
 
   // 模型选择器来自 llm 路由，能列出模型说明 provider 已注册成功。
-  const modelSelect = document.querySelector('[data-chat-control="model"]');
-  if (!modelSelect) return 'NO_MODEL_SELECT';
-  for (let i = 0; i < 20 && modelSelect.options.length === 0; i += 1) {
+  const modelTrigger = document.querySelector('[data-chat-control="model"]');
+  if (!modelTrigger || !(modelTrigger instanceof HTMLButtonElement)) return 'NO_MODEL_SELECT';
+  for (let i = 0; i < 20 && (!modelTrigger.title || modelTrigger.title === '选择厂商与模型'); i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  if (modelSelect.options.length === 0) return 'NO_MODELS';
+  if (!modelTrigger.title || modelTrigger.title === '选择厂商与模型') return 'NO_MODELS';
 
   input.value = '演示一次工具调用';
   form.requestSubmit();
@@ -45,7 +45,7 @@ export const CHAT_SCRIPT = `(async () => {
         return 'CHAT_TOOL_TYPE_ONLY';
       }
 
-      return 'CHAT_OK models=' + modelSelect.options.length
+      return 'CHAT_OK models=' + modelTrigger.title
         + (reasoning ? ' reasoning' : '')
         + ' ' + text.slice(0, 160);
     }

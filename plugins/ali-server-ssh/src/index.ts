@@ -183,14 +183,24 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   /** 远程执行前的审批：deny 直接拒绝；ask 走统一审批弹窗，用户不批就不执行。 */
-  const approve = async (action: string, facts: Record<string, unknown>, reason: string): Promise<string | undefined> => {
+  const approve = async (
+    action: string,
+    facts: Record<string, unknown>,
+    reason: string,
+    sessionId?: string,
+  ): Promise<string | undefined> => {
     if (!requireApproval) return undefined
     if (!guards) return undefined
     const decision = await guards.check({ origin: 'agent', action, facts })
     if (decision.kind === 'deny') return decision.reason
     if (decision.kind !== 'ask') return undefined
     if (!approval) return `需要用户批准，但当前没有可用的审批通道：${reason}`
-    const answer = await approval.request({ title: '远程操作需要批准', detail: reason, reason })
+    const answer = await approval.request({
+      title: '远程操作需要批准',
+      detail: reason,
+      reason,
+      ...(sessionId ? { sessionId } : {}),
+    })
     if (answer !== 'allowed-once') return `远程操作未获批准（${answer}），已停止。请先向用户说明，不要尝试绕过。`
     return undefined
   }
@@ -225,13 +235,18 @@ export function apply(ctx: Context, config: Config): void {
       command: { type: 'string', required: true, description: '要在远端执行的命令（如 ps -ef | head -40）' },
       timeoutMs: { type: 'integer', description: '本次命令超时（毫秒），默认取插件配置' },
     } satisfies Record<string, ToolParameter>,
-    async execute(args) {
+    async execute(args, exec) {
       const { server, error } = resolveServer(args.server)
       if (!server) return failure(error ?? '未配置服务器')
       const command = typeof args.command === 'string' ? args.command.trim() : ''
       if (!command) return failure('缺少 command')
 
-      const blocked = await approve('ali-ssh-exec', { server: server.id, host: server.host, command }, `在 ${server.label ?? server.id} 上执行：${command}`)
+      const blocked = await approve(
+        'ali-ssh-exec',
+        { server: server.id, host: server.host, command },
+        `在 ${server.label ?? server.id} 上执行：${command}`,
+        exec.sessionId,
+      )
       if (blocked) return failure(blocked)
 
       const result = await execRemote(server, command, args.timeoutMs)
@@ -268,7 +283,12 @@ export function apply(ctx: Context, config: Config): void {
         return failure(`本机文件不存在：${localPath}`)
       }
 
-      const blocked = await approve('ali-ssh-put', { server: server.id, host: server.host, localPath, remotePath }, `推送 ${localPath} → ${server.label ?? server.id}:${remotePath}`)
+      const blocked = await approve(
+        'ali-ssh-put',
+        { server: server.id, host: server.host, localPath, remotePath },
+        `推送 ${localPath} → ${server.label ?? server.id}:${remotePath}`,
+        exec.sessionId,
+      )
       if (blocked) return failure(blocked)
 
       // 先确保远端父目录存在，再推文件；两步都可被用户看到。

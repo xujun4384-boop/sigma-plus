@@ -1,0 +1,41 @@
+{
+  "id": "app-runtime",
+  "name": "应用运行时",
+  "version": "0.1.0",
+  "kind": "asset",
+  "runtime": "node",
+  "description": "托管 LLM 编写的确定性 App：进程、HTTP 控制面、状态、事件、唤醒与工具桥",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "session", "agent", "rpc", "events", "loop-hooks"],
+  "permissions": ["service:tools", "service:session", "rpc:app-runtime:*"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "maxConcurrentSessions": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 2,
+        "title": "全局并发唤醒上限"
+      },
+      "maxPendingEvents": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 100,
+        "title": "单 App 事件队列上限"
+      },
+      "defaultMaxIterations": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 12,
+        "title": "App 会话默认轮次上限"
+      },
+      "confirmationTimeoutMs": {
+        "type": "integer",
+        "minimum": 5000,
+        "default": 300000,
+        "title": "危险命令等待确认的超时（毫秒）"
+      }
+    }
+  }
+}

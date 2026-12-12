@@ -355,7 +355,13 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
         error: message,
         ...(occurrence ? { occurrence } : {}),
       }
-      events.emit('schedule/delivered', { id: task.id, error: message })
+      // 失败也要带会话 id：界面据此刷新列表并显示未读气泡，否则自动化失败是静默的。
+      const targetSessionId = task.target.kind === 'new' ? undefined : task.target.sessionId
+      events.emit('schedule/delivered', {
+        id: task.id,
+        error: message,
+        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+      })
       logger.warn(`定时任务执行失败: ${task.title}（${message}）`)
     } finally {
       running.delete(task.id)

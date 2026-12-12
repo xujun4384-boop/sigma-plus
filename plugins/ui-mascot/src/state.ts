@@ -67,6 +67,8 @@ export interface MascotStateMachine {
   onWaiting(value?: boolean): void
   onError(): void
   onTurnEnd(): void
+  /** 清掉本轮的工具/流式/失败标志（切会话时用）；等待状态由外部计数决定，不在这里清。 */
+  reset(): void
   set(stateName: string): void
   destroy(): void
 }
@@ -146,7 +148,6 @@ export function createMascotStateMachine(options: MascotStateMachineOptions = {}
       toolsRunning = 0
       reasoningStreaming = false
       textStreaming = false
-      waiting = false
       failed = false
       refresh()
     },
@@ -200,13 +201,23 @@ export function createMascotStateMachine(options: MascotStateMachineOptions = {}
       toolsRunning = 0
       reasoningStreaming = false
       textStreaming = false
-      waiting = false
       if (failed) {
         hold(MASCOT_STATE.alert, alertHoldMs)
         failed = false
         return
       }
       hold(MASCOT_STATE.success, successHoldMs)
+    },
+
+    /** 清掉本轮标志；等待状态由 bindMascotToBridge 的待处理计数决定。 */
+    reset() {
+      clearHold()
+      turnActive = false
+      toolsRunning = 0
+      reasoningStreaming = false
+      textStreaming = false
+      failed = false
+      refresh()
     },
 
     /** 手动置位（调试用）。 */
@@ -246,7 +257,13 @@ export interface MascotActivitySink {
 
 /** 审批桥的最小形状：只关心「有人要确认」和「确认完了」。 */
 export interface MascotApprovalLike {
-  onRequest?(listener: (request: { id?: string; title?: string; detail?: string }) => void): (() => void) | undefined
+  onRequest?(listener: (request: {
+    id?: string
+    title?: string
+    detail?: string
+    sessionId?: string
+    sessionTitle?: string
+  }) => void): (() => void) | undefined
   onSettled?(listener: (payload: { id?: string; answer?: string }) => void): (() => void) | undefined
 }
 
@@ -255,14 +272,22 @@ export interface MascotQuestionLike {
   onRequest?(listener: (request: {
     id?: string
     questions?: Array<{ question?: string; header?: string }>
+    sessionId?: string
+    sessionTitle?: string
   }) => void): (() => void) | undefined
   onSettled?(listener: (result: unknown) => void): (() => void) | undefined
 }
 
+/** 运行范围：吉祥物只跟随当前画面绑定的 run，后台 run 不驱动表情与气泡。 */
+export interface MascotBindingScope {
+  /** 当前绑定的 runId；null 表示这一屏没有在跑的任务。 */
+  runId(): string | null
+}
+
 /** 宿主桥接的最小形状：只用到事件订阅，测试时可传空对象。 */
 export interface MascotBridgeLike {
-  onAgentDelta?(listener: (payload: { delta?: { kind?: string } }) => void): (() => void) | undefined
-  onAgentEvent?(listener: (payload: { event?: { type?: string; data?: unknown } }) => void): (() => void) | undefined
+  onAgentDelta?(listener: (payload: { runId?: string; delta?: { kind?: string } }) => void): (() => void) | undefined
+  onAgentEvent?(listener: (payload: { runId?: string; event?: { type?: string; data?: unknown } }) => void): (() => void) | undefined
   approvals?: MascotApprovalLike
   questions?: MascotQuestionLike
 }
@@ -283,16 +308,38 @@ function asString(value: unknown): string {
  * @param {object} bridge  preload 暴露的 window.sigma（可能缺某些方法）
  * @param {ReturnType<typeof createMascotStateMachine>} machine
  * @param {MascotActivitySink} activity  气泡文案的接收方
+ * @param {MascotBindingScope} scope  只接受当前绑定 run 的事件；不传表示不做过滤
  * @returns {() => void} 取消订阅
  */
 export function bindMascotToBridge(
   bridge: MascotBridgeLike | undefined,
   machine: MascotStateMachine,
   activity?: MascotActivitySink,
+  scope?: MascotBindingScope,
 ): () => void {
   const offs: Array<() => void> = []
+  /** 绑定发生变化后，用同一个判定函数决定事件要不要喂给状态机。 */
+  const accepts = (runId: unknown): boolean => {
+    if (!scope) return true
+    return typeof runId === 'string' && runId !== '' && runId === scope.runId()
+  }
 
-  const offDelta = bridge?.onAgentDelta?.((payload: { delta?: { kind?: string } }) => {
+  /** 审批与提问共用同一个等待集合：并行时只有一个被回答不能解除等待。 */
+  const pendingInputs = new Set<string>()
+  let pendingSeq = 0
+  const inputKey = (id: string | undefined): string => id || `input-${++pendingSeq}`
+  const withSession = (title: string, sessionTitle: string | undefined): string => (
+    sessionTitle ? `「${sessionTitle}」${title}` : title
+  )
+  const settledInput = (id: string | undefined): void => {
+    if (id) pendingInputs.delete(id)
+    else pendingInputs.clear()
+    machine.onWaiting(pendingInputs.size > 0)
+    if (pendingInputs.size === 0) activity?.resumed?.()
+  }
+
+  const offDelta = bridge?.onAgentDelta?.((payload) => {
+    if (!accepts(payload?.runId)) return
     const kind = payload?.delta?.kind
     if (kind === 'text' || kind === 'reasoning') machine.onDelta(kind)
     if (kind === 'reasoning') activity?.reasoning?.()
@@ -300,7 +347,8 @@ export function bindMascotToBridge(
   })
   if (offDelta) offs.push(offDelta)
 
-  const offEvent = bridge?.onAgentEvent?.((payload: { event?: { type?: string; data?: unknown } }) => {
+  const offEvent = bridge?.onAgentEvent?.((payload) => {
+    if (!accepts(payload?.runId)) return
     const type = payload?.event?.type
     const data = asRecord(payload?.event?.data)
     switch (type) {
@@ -337,29 +385,33 @@ export function bindMascotToBridge(
   })
   if (offEvent) offs.push(offEvent)
 
-  // 审批 / 提问：吉祥物切到「等待」，气泡说明在等什么。
+  // 审批 / 提问：任何会话在等用户都要提示（这是唯一必须全局汇总的状态），
+  // 气泡带上会话名；多件事同时等待时逐个计数。
   const offApproval = bridge?.approvals?.onRequest?.((request) => {
+    pendingInputs.add(inputKey(request?.id))
     machine.onWaiting(true)
-    activity?.waiting?.(asString(request?.title) || '有一项操作需要你确认')
+    const title = asString(request?.title) || '有一项操作需要你确认'
+    activity?.waiting?.(withSession(title, asString(request?.sessionTitle) || undefined))
   })
   if (offApproval) offs.push(offApproval)
 
-  const offApprovalSettled = bridge?.approvals?.onSettled?.(() => {
-    machine.onWaiting(false)
-    activity?.resumed?.()
+  const offApprovalSettled = bridge?.approvals?.onSettled?.((payload) => {
+    settledInput(payload?.id)
   })
   if (offApprovalSettled) offs.push(offApprovalSettled)
 
   const offQuestion = bridge?.questions?.onRequest?.((request) => {
+    pendingInputs.add(inputKey(request?.id))
     const first = request?.questions?.[0]
     machine.onWaiting(true)
-    activity?.waiting?.(asString(first?.header) || asString(first?.question) || '有个问题需要你回答')
+    const title = asString(first?.header) || asString(first?.question) || '有个问题需要你回答'
+    activity?.waiting?.(withSession(title, asString(request?.sessionTitle) || undefined))
   })
   if (offQuestion) offs.push(offQuestion)
 
-  const offQuestionSettled = bridge?.questions?.onSettled?.(() => {
-    machine.onWaiting(false)
-    activity?.resumed?.()
+  const offQuestionSettled = bridge?.questions?.onSettled?.((result) => {
+    const id = (result as { requestId?: unknown } | undefined)?.requestId
+    settledInput(typeof id === 'string' ? id : undefined)
   })
   if (offQuestionSettled) offs.push(offQuestionSettled)
 

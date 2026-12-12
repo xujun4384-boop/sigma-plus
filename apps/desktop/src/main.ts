@@ -8,6 +8,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import {
   Kernel,
   countConversationTurns,
+  countUnreadReplies,
   errorMessage,
   formatIssues,
   replayMessages,
@@ -97,7 +98,8 @@ const uiState = new UiStateStore(join(homeDir, 'ui-state.json'))
 const userProfile = new UserProfileStore(join(homeDir, 'profile.json'))
 /** 界面插件的用户覆盖；与内核清单分文件，避免把界面条目混进内核 profile。 */
 const uiProfile = new UserProfileStore(join(homeDir, 'ui-plugins.json'))
-const runs = new Map<string, AbortController>()
+/** 本进程发起的运行：runId → 取消信号 + 会话 id（新会话在第一条事件后回填）。 */
+const runs = new Map<string, { controller: AbortController; sessionId?: string }>()
 /** 会话列表最多扫这么多个文件；只展示属于当前工作目录的会话。 */
 const SESSION_SCAN_LIMIT = 200
 const SESSION_LIST_LIMIT = 50
@@ -135,6 +137,35 @@ function sessionTurnStatus(events: readonly SessionEvent[]): 'completed' | 'inte
   return 'interrupted'
 }
 
+/**
+ * 最后一轮以失败收尾时的错误信息。loop 保证 error 事件紧邻对应的 turn/end，
+ * 所以只在这条 turn/end 的 reason 是 error 时才回传，避免拿上一轮的旧错误。
+ */
+function lastTurnError(events: readonly SessionEvent[]): { message: string; at?: string } | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (!event) continue
+    if (event.type === 'turn/start') return undefined
+    if (event.type !== 'turn/end') continue
+    const reason = (event.data as { reason?: unknown } | undefined)?.reason
+    if (reason !== 'error') return undefined
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+      const prior = events[cursor]
+      if (!prior) continue
+      if (prior.type === 'error') {
+        const message = (prior.data as { message?: unknown } | undefined)?.message
+        return {
+          message: typeof message === 'string' && message.trim() ? message : '运行失败',
+          ...(prior.ts ? { at: prior.ts } : {}),
+        }
+      }
+      if (prior.type === 'turn/start') break
+    }
+    return { message: '运行失败' }
+  }
+  return undefined
+}
+
 let kernel: Kernel | undefined
 /** 审批事件的内核订阅；内核重建时整体替换。 */
 let approvalOffs: Array<{ dispose(): void }> = []
@@ -148,6 +179,8 @@ let remoteAgentOff: { dispose(): void } | undefined
 let scheduleOffs: Array<{ dispose(): void }> = []
 /** 终端会话状态事件：前端据此推送刷新，不再轮询。 */
 let terminalOff: { dispose(): void } | undefined
+/** 任务完成通知点击后要求打开会话；内核重建时整体替换。 */
+let notifyOff: { dispose(): void } | undefined
 let mainWindow: BrowserWindow | null = null
 /** 启动动画窗口：正式启动时盖在主界面前面，播完交叉淡出。 */
 let splashWindow: BrowserWindow | null = null
@@ -171,9 +204,11 @@ const fsWatcher = new WorkspaceWatcher(
   },
   (events) => {
     // 工具的 write/edit 只能覆盖自己写的内容；脚本、命令等外部写入靠这里兜底。
-    for (const run of runFileEvents.values()) {
-      for (const event of events) run.set(event.path, event.kind)
-    }
+    // 并行运行时无法可靠判断变化属于哪个会话：只信工具自身的 changes 上报。
+    if (runFileEvents.size !== 1) return
+    const current = runFileEvents.values().next().value
+    if (!current) return
+    for (const event of events) current.set(event.path, event.kind)
   },
 )
 
@@ -624,7 +659,10 @@ function registerIpc(): void {
     return {}
   })
 
-  ipcMain.handle('sigma:question:pending', () => kernel?.questions.pending() ?? [])
+  ipcMain.handle('sigma:question:pending', async () => {
+    const pending = kernel?.questions.pending() ?? []
+    return Promise.all(pending.map((request) => withSessionTitle(request)))
+  })
 
   ipcMain.handle('sigma:question:answer', (_event, payload: unknown) => {
     if (!kernel) throw new Error('内核尚未就绪')
@@ -658,6 +696,8 @@ function registerIpc(): void {
   ipcMain.handle('sigma:workspace:get', () => ({ path: workspaceRoot }))
 
   ipcMain.handle('sigma:workspace:choose', async () => {
+    // 先判空再弹目录框：让用户选完才被拒是最差的手感。
+    await assertWorkspaceSwitchable()
     const path = await pickDirectory('选择目标文件夹')
     if (!path) return null
     await assertDirectory(path)
@@ -1037,7 +1077,9 @@ function registerIpc(): void {
     if (!agent) throw new Error('agent 服务未就绪')
 
     const controller = new AbortController()
-    runs.set(runId, controller)
+    const entry: { controller: AbortController; sessionId?: string } = { controller }
+    if (sessionId) entry.sessionId = sessionId
+    runs.set(runId, entry)
     runFileEvents.set(runId, new Map())
     if (smoke) {
       console.log('[agent] start', JSON.stringify({ provider, model, reasoning, sessionId, prompt: prompt.slice(0, 20) }))
@@ -1055,7 +1097,17 @@ function registerIpc(): void {
         ...(includeTools !== undefined ? { includeTools } : {}),
         ...(images.length > 0 ? { images } : {}),
         onEvent: (event) => {
+          // 新会话的 id 由第一条事件带回来：登记它对当前工作区的归属判断有用。
+          if (!entry.sessionId && event.sessionId) entry.sessionId = event.sessionId
+          // 正在看的会话：这一轮结束即视为已读，未读气泡保持 0。
+          if (event.type === 'turn/end' && event.sessionId && event.sessionId === uiState.lastSessionId()) {
+            void uiState.markSessionRead(event.sessionId, event.ts)
+          }
           mainWindow?.webContents.send('sigma:agent:event', { runId, event })
+          // 后台会话结束时列表要刷新状态；remote-access 未安装时没有 state 事件可依赖。
+          if (event.type === 'turn/end' && event.sessionId) {
+            mainWindow?.webContents.send('sigma:session:updated', { id: event.sessionId })
+          }
         },
         onDelta: (delta) => {
           mainWindow?.webContents.send('sigma:agent:delta', { runId, delta })
@@ -1083,7 +1135,7 @@ function registerIpc(): void {
     // 本地运行必须无条件中止：remote-access 用自己的 runId 登记运行，
     // 桌面这里的 runId 在插件侧通常匹配不到（返回 cancelled: false），
     // 不能据此跳过本地 abort，否则任务会继续跑并一直占着会话锁。
-    runs.get(runId)?.abort()
+    runs.get(runId)?.controller.abort()
     // 远程发起的运行没有本地 controller，交给插件按它登记的 runId 取消。
     await invokeRemoteAgent('agent.cancel', { runId })
   })
@@ -1095,6 +1147,9 @@ function registerIpc(): void {
     if (!kernel) return []
     const ids = await kernel.sessions.list()
     const activeRuns = await activeAgentRuns()
+    // 没有单独阅读记录的会话以「未读起点」为准：升级前的历史不算未读，
+    // 但自动化新建的会话在起点之后完成，仍会正常计数。
+    const unreadSince = await uiState.ensureUnreadSince()
     const summaries = []
     for (const id of ids.slice(0, SESSION_SCAN_LIMIT)) {
       const events = await kernel.sessions.read(id)
@@ -1110,6 +1165,7 @@ function registerIpc(): void {
       const firstUser = messages.find(
         (message) => message.role === 'user' && typeof message.content === 'string',
       )
+      const readAt = uiState.sessionReadAt(id) ?? unreadSince
       summaries.push({
         id,
         cwd: meta.cwd,
@@ -1118,13 +1174,19 @@ function registerIpc(): void {
         ...(events[events.length - 1]?.ts ? { updatedAt: events[events.length - 1]?.ts } : {}),
         turnCount: countConversationTurns(messages),
         status: activeRuns.some((run) => run.sessionId === id) ? 'running' : sessionTurnStatus(events),
+        // 未读数 = 上次看过之后又完成的回合数；正在看的会话会在每条 turn/end 标记已读。
+        unreadCount: countUnreadReplies(events, readAt),
         ...(firstUser && typeof firstUser.content === 'string'
           ? { title: clipTitle(firstUser.content) }
           : {}),
       })
     }
+    // 运行中的会话置顶，其余按更新时间；这样并行的任务不会被挤出列表。
     return summaries
-      .sort((left, right) => (right.updatedAt ?? '').localeCompare(left.updatedAt ?? ''))
+      .sort((left, right) => (
+        Number(right.status === 'running') - Number(left.status === 'running')
+        || (right.updatedAt ?? '').localeCompare(left.updatedAt ?? '')
+      ))
       .slice(0, SESSION_LIST_LIMIT)
   })
 
@@ -1188,6 +1250,8 @@ function registerIpc(): void {
     if (!kernel) throw new Error('内核尚未就绪')
     if (typeof id !== 'string' || !id) throw new Error('缺少会话 id')
     const events = await kernel.sessions.read(id)
+    // 打开即视为已读：未读气泡在下一次列表刷新时消失。
+    await uiState.markSessionRead(id)
     // 打开会话时恢复超时后仍未回答的问题：界面收到 question/request 就能重开表单。
     for (const request of pendingQuestionsFromEvents(events)) {
       kernel.questions.restore(request)
@@ -1207,10 +1271,12 @@ function registerIpc(): void {
       const details = toolDetails.get(message.toolCallId)
       return details === undefined ? message : { ...message, data: details }
     })
+    const failure = lastTurnError(events)
     return {
       id,
       ...(typeof meta?.cwd === 'string' ? { cwd: meta.cwd, isCurrentWorkspace: samePath(meta.cwd, workspaceRoot) } : {}),
       messages,
+      ...(failure ? { lastError: failure } : {}),
     }
   })
 
@@ -1235,6 +1301,9 @@ function registerIpc(): void {
     const id = (payload as { id?: unknown } | undefined)?.id
     if (!kernel) throw new Error('内核尚未就绪')
     if (typeof id !== 'string' || !id) throw new Error('缺少会话 id')
+    // 运行中的会话不能删：日志被删而 run 还在写会重建半截文件。
+    const active = await activeAgentRuns()
+    if (active.some((run) => run.sessionId === id)) throw new Error('会话正在运行，不能删除')
     // 有 remote-access 时交给插件删除：它会把删除广播给手机，两端列表同步。
     const handled = await invokeRemoteAgent('sessions.delete', { sessionId: id })
     if (handled === undefined) await kernel.sessions.remove(id)
@@ -1536,7 +1605,7 @@ function delay(ms: number): Promise<void> {
  * 不需要用户重启整个应用。重建失败时保留错误日志，界面会退回"重启后生效"。
  */
 async function reloadKernel(): Promise<boolean> {
-  for (const controller of runs.values()) controller.abort()
+  for (const run of runs.values()) run.controller.abort()
   runs.clear()
   remoteAgentOff?.dispose()
   remoteAgentOff = undefined
@@ -1651,11 +1720,62 @@ async function invokeRemoteAgent(operation: string, payload: unknown = {}): Prom
 async function activeAgentRuns(): Promise<SharedActiveRun[]> {
   const result = await invokeRemoteAgent('agent.active')
   if (!Array.isArray(result)) {
-    return [...runs.keys()].map((runId) => ({ runId, origin: 'desktop' as const }))
+    // remote-access 未安装时退回本进程登记；带上会话 id，界面才能按会话绑定。
+    return [...runs.entries()].map(([runId, entry]) => ({
+      runId,
+      origin: 'desktop' as const,
+      ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+    }))
   }
   return result.filter((run): run is SharedActiveRun => (
     typeof run === 'object' && run !== null && typeof (run as SharedActiveRun).runId === 'string'
   ))
+}
+
+/**
+ * 切换目标文件夹之前确认当前工作区没有在跑的会话。
+ * 运行中的会话以它自己的 cwd 为准；刚发起、还没拿到 sessionId 的 run 保守算作当前工作区。
+ */
+async function assertWorkspaceSwitchable(): Promise<void> {
+  if (!kernel) return
+  const active = await activeAgentRuns()
+  let running = 0
+  for (const run of active) {
+    if (!run.sessionId) {
+      running += 1
+      continue
+    }
+    const events = await kernel.sessions.read(run.sessionId).catch((): SessionEvent[] => [])
+    const meta = events.find((item) => item.type === 'session/meta')?.data as { cwd?: unknown } | undefined
+    if (typeof meta?.cwd === 'string' && samePath(meta.cwd, workspaceRoot)) running += 1
+  }
+  if (running > 0) {
+    throw new Error(`当前工作区还有 ${running} 个会话正在运行，结束或停止后再切换`)
+  }
+}
+
+/** 会话标题（首条用户消息）：审批与提问弹窗据此标注来源。 */
+async function sessionTitleOf(sessionId: string | undefined): Promise<string | undefined> {
+  if (!sessionId || !kernel) return undefined
+  const events = await kernel.sessions.read(sessionId).catch((): SessionEvent[] => [])
+  for (const event of events) {
+    if (event.type !== 'message') continue
+    const message = (event.data as {
+      message?: { role?: unknown; content?: unknown; source?: unknown }
+    } | undefined)?.message
+    if (message?.role !== 'user' || message.source != null || typeof message.content !== 'string') continue
+    const title = clipTitle(message.content, 30)
+    if (title) return title
+  }
+  return undefined
+}
+
+/** 给审批 / 提问请求补会话标题；取不到标题就原样返回，界面回退到会话 id。 */
+async function withSessionTitle<T extends { sessionId?: string }>(
+  request: T,
+): Promise<T & { sessionTitle?: string }> {
+  const title = await sessionTitleOf(request.sessionId)
+  return title ? { ...request, sessionTitle: title } : { ...request }
 }
 
 /** 复用插件的统一运行事件，向桌面渲染进程转发与本地 run 同形的 IPC。 */
@@ -1675,6 +1795,16 @@ async function bindRemoteAgentEvents(): Promise<void> {
     }
     if (typeof event.runId !== 'string') return
     if (event.kind === 'event') {
+      const detail = event.event as { type?: unknown; sessionId?: unknown; ts?: unknown } | undefined
+      // 手机发起、桌面正在看的会话：本轮结束时同步标记已读，未读气泡保持 0。
+      if (detail?.type === 'turn/end') {
+        const id = typeof event.sessionId === 'string' && event.sessionId
+          ? event.sessionId
+          : typeof detail.sessionId === 'string' ? detail.sessionId : ''
+        if (id && id === uiState.lastSessionId() && typeof detail.ts === 'string') {
+          void uiState.markSessionRead(id, detail.ts)
+        }
+      }
       mainWindow?.webContents.send('sigma:agent:event', { runId: event.runId, sessionId: event.sessionId, event: event.event })
     } else if (event.kind === 'delta') {
       mainWindow?.webContents.send('sigma:agent:delta', { runId: event.runId, sessionId: event.sessionId, delta: event.delta })
@@ -1702,11 +1832,13 @@ async function startKernel(): Promise<void> {
   })
   await kernel.load()
   provideWorkspaceBridge(kernel)
+  provideUnreadBridge(kernel)
   bindApprovalEvents()
   bindMarketEvents()
   bindQuestionEvents()
   bindScheduleEvents()
   bindTerminalEvents()
+  bindNotifyEvents()
   await bindRemoteAgentEvents()
   syncWorkspace()
   console.log(`内核工具: ${kernel.tools.list().map((tool) => tool.name).join(', ') || '(无)'}`)
@@ -1760,13 +1892,28 @@ function bindTerminalEvents(): void {
   })
 }
 
+/** 点击任务完成通知时，把「打开这条会话」转给渲染进程。 */
+function bindNotifyEvents(): void {
+  notifyOff?.dispose()
+  notifyOff = undefined
+  if (!kernel) return
+  notifyOff = kernel.events.on('notify/open-session', (payload) => {
+    const sessionId = (payload as { sessionId?: unknown } | undefined)?.sessionId
+    if (typeof sessionId === 'string' && sessionId) {
+      mainWindow?.webContents.send('sigma:session:open', sessionId)
+    }
+  })
+}
+
 /** 把工具提问转发给界面；内核重建后重新绑定。 */
 function bindQuestionEvents(): void {
   for (const off of questionOffs) off.dispose()
   questionOffs = []
   if (!kernel) return
   questionOffs.push(kernel.questions.onRequest((request) => {
-    mainWindow?.webContents.send('sigma:question:request', request)
+    void withSessionTitle(request).then((payload) => {
+      mainWindow?.webContents.send('sigma:question:request', payload)
+    })
   }))
   questionOffs.push(kernel.questions.onSettled((result) => {
     mainWindow?.webContents.send('sigma:question:settled', result)
@@ -1819,7 +1966,10 @@ function bindApprovalEvents(): void {
   approvalOffs = []
   if (!kernel) return
   approvalOffs.push(kernel.approval.onRequest((request) => {
-    mainWindow?.webContents.send('sigma:approval:request', request)
+    // 并行时同一个弹窗可能来自不同会话：补上会话标题，界面才能区分来源。
+    void withSessionTitle(request).then((payload) => {
+      mainWindow?.webContents.send('sigma:approval:request', payload)
+    })
   }))
   approvalOffs.push(kernel.events.on('approval/settled', (payload) => {
     mainWindow?.webContents.send('sigma:approval:settled', payload)
@@ -1865,10 +2015,10 @@ function listDriveRoots(): string[] {
 }
 
 /** 远程访问插件通过它读写工作区：手机端选择的文件夹就是电脑端的文件夹。 */
-function provideWorkspaceBridge(target: Kernel): void {
-  target.ctx.provide('workspace-bridge', {
+function provideWorkspaceBridge(target: Kernel): void {  target.ctx.provide('workspace-bridge', {
     state: () => workspaceSnapshot(),
     async select(path: string) {
+      await assertWorkspaceSwitchable()
       const dir = resolve(path)
       await assertDirectory(dir)
       workspaceRoot = dir
@@ -1929,9 +2079,21 @@ function provideWorkspaceBridge(target: Kernel): void {
   })
 }
 
+/**
+ * 远程访问插件通过它读写「会话读到哪里」：手机端与电脑端共用同一份阅读位置，
+ * 未读气泡两边算出来才是同一个数。
+ */
+function provideUnreadBridge(target: Kernel): void {
+  target.ctx.provide('unread-bridge', {
+    readAt: (id: string) => uiState.sessionReadAt(id),
+    // 没有单独阅读记录的会话以「未读起点」为准：升级前的历史不算未读。
+    unreadSince: () => uiState.ensureUnreadSince(),
+    markRead: (id: string, at?: string) => uiState.markSessionRead(id, at),
+  })
+}
+
 /** 重建文件监听：主目录 + 附加目录。默认关闭，用户在设置里按需打开。 */
-function restartFsWatcher(): void {
-  if (!uiState.get().watchWorkspace) {
+function restartFsWatcher(): void {  if (!uiState.get().watchWorkspace) {
     fsWatcher.stop()
     return
   }

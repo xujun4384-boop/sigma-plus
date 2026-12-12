@@ -9,6 +9,7 @@ import type { UiJsonSchema } from '@sigma-plus/ui'
  * - 对象数组：可增删的卡片（服务端点、模型列表都靠它）
  * - 基本类型数组：逐项编辑；format=reasoning-efforts 时渲染成档位多选
  * - additionalProperties 为 schema 的对象：键值对编辑（思考预算等）
+ * - format=reasoning-params：按同级思考档位逐个编辑请求参数（JSON 对象）
  *
  * 这里只做渲染与就地修改；最终校验交给宿主（写回时会按同一份 schema 校验）。
  */
@@ -127,6 +128,11 @@ function renderField(args: FieldArgs): void {
       parent[key as string] = next
     }
     onDirty()
+  }
+
+  if (schema.format === 'reasoning-params') {
+    renderReasoningParams(container, schema, args, read, write)
+    return
   }
 
   if (type === 'object') {
@@ -418,6 +424,95 @@ function renderEffortChips(
     container.append(summary)
   }
   container.append(custom)
+  if (schema.description) {
+    const hint = document.createElement('div')
+    hint.className = 'settings-field-hint'
+    hint.textContent = schema.description
+    container.append(hint)
+  }
+}
+
+/**
+ * 档位请求参数：按同级的 reasoningEfforts 为每个档位提供一个 JSON 编辑器。
+ * 留空表示该档位不写参数（回退到路由默认）；null 表示显式关闭该档位。
+ */
+function renderReasoningParams(
+  container: HTMLElement,
+  schema: UiJsonSchema,
+  args: FieldArgs,
+  read: () => unknown,
+  write: (next: unknown) => void,
+): void {
+  const value = read()
+  const record = (typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value
+    : {}) as Record<string, unknown>
+  if (record !== value) write(record)
+
+  const rawEfforts = args.siblings.reasoningEfforts
+  const efforts = Array.isArray(rawEfforts)
+    ? [...new Set(rawEfforts.filter((item): item is string => typeof item === 'string' && item !== ''))]
+    : []
+  // 档位里已经不再勾选、但仍有参数的键也保留，避免切换档位时悄悄丢配置。
+  const keys = [...efforts]
+  for (const key of Object.keys(record)) {
+    if (!keys.includes(key)) keys.push(key)
+  }
+
+  if (keys.length === 0) {
+    const hint = document.createElement('div')
+    hint.className = 'settings-field-hint'
+    hint.textContent = '先在上方选择思考档位，再为每个档位填写请求参数'
+    container.append(hint)
+    return
+  }
+
+  const list = document.createElement('div')
+  list.className = 'settings-array'
+  for (const key of keys) {
+    const row = document.createElement('div')
+    row.className = 'settings-array-item'
+    const head = document.createElement('div')
+    head.className = 'settings-array-head'
+    const title = document.createElement('span')
+    title.className = 'settings-array-title'
+    title.textContent = key
+    const status = document.createElement('span')
+    status.className = 'settings-field-error'
+    head.append(title, status)
+
+    const area = document.createElement('textarea')
+    area.className = 'settings-textarea'
+    area.placeholder = '留空=不设置；示例 {"reasoning_effort": "high"}'
+    const current = record[key]
+    area.value = current === undefined ? '' : JSON.stringify(current, null, 2)
+    area.addEventListener('input', () => {
+      const text = area.value.trim()
+      if (text === '') {
+        delete record[key]
+        write(record)
+        status.textContent = ''
+        return
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        status.textContent = 'JSON 无效'
+        return
+      }
+      if (parsed !== null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
+        status.textContent = '需要 JSON 对象或 null'
+        return
+      }
+      record[key] = parsed
+      write(record)
+      status.textContent = ''
+    })
+    row.append(head, area)
+    list.append(row)
+  }
+  container.append(list)
   if (schema.description) {
     const hint = document.createElement('div')
     hint.className = 'settings-field-hint'

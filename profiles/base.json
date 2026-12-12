@@ -66,6 +66,10 @@
       "path": "plugins/tool-shell"
     },
     {
+      "id": "tool-runtime-deps",
+      "path": "plugins/tool-runtime-deps"
+    },
+    {
       "id": "shell-guard",
       "path": "plugins/shell-guard"
     },
@@ -77,6 +81,10 @@
     {
       "id": "schedule",
       "path": "plugins/schedule"
+    },
+    {
+      "id": "app-runtime",
+      "path": "plugins/app-runtime"
     },
     {
       "id": "terminal",

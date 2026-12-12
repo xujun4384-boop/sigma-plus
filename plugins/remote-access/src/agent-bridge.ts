@@ -8,7 +8,7 @@ import type {
   Logger,
   SessionEvent,
 } from '@sigma-plus/core'
-import { CREATOR_SYSTEM_PROMPT } from '../../ui-chat/src/index.ts'
+import { CREATOR_SYSTEM_PROMPT } from '@sigma-plus/ui'
 import type { RemoteHub } from './hub.ts'
 import { TOPIC, type ActiveRunInfo } from './protocol.ts'
 
@@ -133,8 +133,7 @@ export class AgentBridge {
   async runRemote(input: RemoteRunInput): Promise<RemoteRunResult> {
     const agent = this.#agent
     if (!agent) throw new Error('agent 服务未就绪')
-    if (this.#active.size > 0) throw new SessionBusyError()
-
+    // 并行度以会话为单位：不同会话可以同时跑，同一会话的互斥交给 #runDecorated 的锁。
     const runId = input.runId ?? randomUUID()
     if (this.#active.has(runId)) throw new Error(`runId 已在运行: ${runId}`)
 

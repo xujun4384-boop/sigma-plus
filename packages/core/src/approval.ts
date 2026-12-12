@@ -11,6 +11,8 @@ export interface ApprovalRequestInput {
   detail?: string
   /** 为什么需要批准。 */
   reason?: string
+  /** 发起审批的会话；并行时会话归属靠它区分，界面据此标注来源。 */
+  sessionId?: string
   timeoutMs?: number
   signal?: AbortSignal
 }

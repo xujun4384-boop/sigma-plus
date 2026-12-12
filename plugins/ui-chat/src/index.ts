@@ -19,7 +19,7 @@ import type {
   UiPluginDefinition,
   UiSessionSummary,
 } from '@sigma-plus/ui'
-import { fileTypeStyle, iconMarkup } from '@sigma-plus/ui'
+import { fileTypeStyle, folderTypeStyle, iconMarkup, CREATOR_SYSTEM_PROMPT } from '@sigma-plus/ui'
 
 hljs.registerLanguage('bash', bash)
 hljs.registerLanguage('css', css)
@@ -32,18 +32,6 @@ hljs.registerLanguage('xml', xml)
 hljs.registerLanguage('yaml', yaml)
 
 const marked = new Marked({ gfm: true, breaks: true })
-
-/** Creator 模式的系统提示词：远程端也通过同一常量复用，避免各端行为漂移。 */
-export const CREATOR_SYSTEM_PROMPT = [
-  '当前是 Creator 模式。你可以通过安装新插件来扩展自己的能力。',
-  '使用 plugin_manager 工具可以列出、安装、启用、禁用当前 profile 的插件。',
-  '安装插件时，先把插件文件（plugin.json + src/index.ts）写到工作区的一个目录，',
-  '然后调用 plugin_manager install <目录绝对路径> 安装。',
-  '安装后新插件在下次会话生效；当前会话仍使用旧工具集。',
-  '写插件时参考现有插件的结构：plugin.json 声明 id、name、entry、inject；',
-  'src/index.ts 导出 apply(ctx) 函数，通过 ctx.require 获取服务并注册工具。',
-  'UI 插件用 UiPluginDefinition 定义界面，内核插件用 Context + tools.register 注册工具。',
-].join('\n')
 
 /** dsh 的聊天阅读宽度：正文一栏居中，用户气泡靠右，工具/思考占用同一列。 */
 const STYLE = `
@@ -63,6 +51,9 @@ const STYLE = `
      需要横向滚动的内容（如宽表格）自己在节点内部滚。 */
   overflow-x: hidden;
   overflow-y: auto;
+  /* 关闭滚动锚定：流式内容在上方增删时浏览器会自己「稳」住视口，
+     和下面的自动贴底互相拉扯，表现就是滚动条卡住或回弹。 */
+  overflow-anchor: none;
   /* 左侧多留一栏给轮次导航，正文列不会被它压住。 */
   padding: 24px 24px 8px 56px;
   scrollbar-gutter: stable;
@@ -922,24 +913,64 @@ export function hostInjectedKind(message: ChatMessage): string | undefined {
  * 附件引用块：随消息发给模型，模型先用 read 读文件；
  * 聊天窗口只显示成徽标，正文仍是用户输入。
  */
-const ATTACHMENT_PREFIX = '以下文件已附加到本轮对话，请先用 read 工具读取：'
+/**
+ * 附件引用块：随消息发给模型，模型用当前可用的工具读取。
+ * 不写死 read/glob/grep：CLI Manager 只有 app_* 工具，需要走 App 的 shell 命令读取。
+ */
+const ATTACHMENT_PREFIX = '以下文件已附加到本轮对话，请用当前可用的读取工具读取：'
+const ATTACHMENT_PREFIX_LEGACY = '以下文件已附加到本轮对话，请先用 read 工具读取：'
+const FOLDER_ATTACHMENT_PREFIX = '以下文件夹已附加到本轮对话，请用当前可用的文件或命令工具浏览：'
+const FOLDER_ATTACHMENT_PREFIX_LEGACY = '以下文件夹已附加到本轮对话，请先用 glob / grep 浏览：'
 
-function buildAttachmentPrompt(paths: readonly string[], text: string): string {
-  if (paths.length === 0) return text
-  return `${ATTACHMENT_PREFIX}\n${paths.map((path) => `- ${path}`).join('\n')}\n\n${text}`
+function buildAttachmentPrompt(files: readonly string[], folders: readonly string[], text: string): string {
+  if (files.length === 0 && folders.length === 0) return text
+  const blocks: string[] = []
+  if (folders.length > 0) {
+    blocks.push(`${FOLDER_ATTACHMENT_PREFIX}\n${folders.map((path) => `- ${path}`).join('\n')}`)
+  }
+  if (files.length > 0) {
+    blocks.push(`${ATTACHMENT_PREFIX}\n${files.map((path) => `- ${path}`).join('\n')}`)
+  }
+  return `${blocks.join('\n\n')}\n\n${text}`
 }
 
-function splitAttachmentPrefix(text: string): { files: string[]; body: string } {
-  if (!text.startsWith(ATTACHMENT_PREFIX)) return { files: [], body: text }
-  const lines = text.slice(ATTACHMENT_PREFIX.length).replace(/^\n/u, '').split('\n')
-  const files: string[] = []
+/** 读一个“前缀 + - 路径”块；不匹配或没有路径时原样返回。 */
+function readPathBlock(source: string, prefix: string): { paths: string[]; rest: string } {
+  if (!source.startsWith(prefix)) return { paths: [], rest: source }
+  const lines = source.slice(prefix.length).replace(/^\n/u, '').split('\n')
+  const paths: string[] = []
   let index = 0
   for (; index < lines.length; index += 1) {
     const line = lines[index] ?? ''
     if (!line.startsWith('- ')) break
-    files.push(line.slice(2))
+    paths.push(line.slice(2))
   }
-  return { files, body: lines.slice(index).join('\n').trimStart() }
+  return { paths, rest: lines.slice(index).join('\n') }
+}
+
+/** 兼容旧前缀，避免历史消息里的附件块变成正文。 */
+function readPathBlockAny(source: string, prefixes: readonly string[]): { paths: string[]; rest: string } {
+  for (const prefix of prefixes) {
+    if (!source.startsWith(prefix)) continue
+    return readPathBlock(source, prefix)
+  }
+  return { paths: [], rest: source }
+}
+
+function splitAttachmentPrefix(text: string): { files: string[]; folders: string[]; body: string } {
+  const folderBlock = readPathBlockAny(text, [FOLDER_ATTACHMENT_PREFIX, FOLDER_ATTACHMENT_PREFIX_LEGACY])
+  const fileBlock = readPathBlockAny(
+    folderBlock.rest.replace(/^\n/u, ''),
+    [ATTACHMENT_PREFIX, ATTACHMENT_PREFIX_LEGACY],
+  )
+  if (folderBlock.paths.length === 0 && fileBlock.paths.length === 0) {
+    return { files: [], folders: [], body: text }
+  }
+  return {
+    files: fileBlock.paths,
+    folders: folderBlock.paths,
+    body: fileBlock.rest.replace(/^\n/u, '').trimStart(),
+  }
 }
 
 interface ChatBlock {
@@ -1319,6 +1350,10 @@ const plugin: UiPluginDefinition = {
       const modelTrigger = modelControl.button
       const modeControl = selectControl('mode', '运行模式')
       const modeSelect = { value: 'agent' }
+      /** 把当前模式广播给其它面板（应用面板据此让 builder 会话跟着选中的 App 走）。 */
+      const notifyMode = (): void => {
+        context.events.emit('chat/mode', { mode: modeSelect.value })
+      }
       const modeTrigger = modeControl.button
       /** 运行模式：Agent 用默认工具集，Creator 开放插件管理与文件写权限 */
       modeControl.label.textContent = 'Agent'
@@ -1367,8 +1402,25 @@ const plugin: UiPluginDefinition = {
       root.insertBefore(askHost, form)
       context.events.emit('chat/ready', { element: askHost })
 
-      let runningState = false
+      /**
+       * 会话级运行登记：不同会话可以同时跑，界面同一时刻只绑定其中一个。
+       * 记录只存运行事实与流式缓冲，DOM 由当前绑定的 run 独占。
+       */
+      interface ChatRun {
+        runId: string
+        /** 新会话在第一条事件到达前为 null。 */
+        sessionId: string | null
+        /** 由事件观察到的运行（远程发起 / 界面重载前开始），没有本机 Promise 回调。 */
+        observed: boolean
+        /** 已收到 turn/end，等待收尾。 */
+        finished: boolean
+        streamingText: string
+        streamingReasoning: string
+      }
+      const chatRuns = new Map<string, ChatRun>()
+      /** 当前画面绑定的 run；null 表示这一屏没有在跑的运行。 */
       let runId: string | null = null
+      let runningState = false
       let observedRun = false
       let observedFinished = false
       let sessionId: string | null = null
@@ -1381,10 +1433,42 @@ const plugin: UiPluginDefinition = {
       let pendingUsage: TurnUsage | undefined
       let pendingReason: string | undefined
 
+      /** 按会话找运行；新会话（id 为 null）不参与反查，避免把空白画面接到后台 run 上。 */
+      const runForSession = (id: string | null): ChatRun | undefined => {
+        if (id === null) return undefined
+        for (const run of chatRuns.values()) {
+          if (run.sessionId === id) return run
+        }
+        return undefined
+      }
+
+      /** 登记或补全一条运行记录；已有记录优先，避免快照覆盖已收到的增量。 */
+      const ensureChatRun = (
+        id: string,
+        session: string | null,
+        snapshot?: { streamingText?: string; streamingReasoning?: string; observed?: boolean },
+      ): ChatRun => {
+        const existing = chatRuns.get(id)
+        if (existing) {
+          if (existing.sessionId === null && session !== null) existing.sessionId = session
+          return existing
+        }
+        const created: ChatRun = {
+          runId: id,
+          sessionId: session,
+          observed: snapshot?.observed === true,
+          finished: false,
+          streamingText: snapshot?.streamingText ?? '',
+          streamingReasoning: snapshot?.streamingReasoning ?? '',
+        }
+        chatRuns.set(id, created)
+        return created
+      }
+
       // ── 附件：图片走 image parts，其它文件按路径引用交给 read 工具 ──
       interface ChatAttachment {
         id: string
-        kind: 'image' | 'file'
+        kind: 'image' | 'file' | 'folder'
         name: string
         /** 磁盘路径（工作区相对或附加目录绝对）；粘贴的截图没有路径 */
         path?: string
@@ -1437,7 +1521,9 @@ const plugin: UiPluginDefinition = {
           const item = document.createElement('div')
           item.className = 'chat-attach-file'
           item.title = attachment.path ?? attachment.name
-          const style = fileTypeStyle(attachment.name)
+          const style = attachment.kind === 'folder'
+            ? folderTypeStyle(false)
+            : fileTypeStyle(attachment.name)
           const icon = document.createElement('span')
           icon.className = 'chat-attach-file-icon'
           icon.style.color = style.color
@@ -1449,7 +1535,9 @@ const plugin: UiPluginDefinition = {
           nameEl.textContent = attachment.name
           const meta = document.createElement('span')
           meta.className = 'chat-attach-meta'
-          meta.textContent = [extensionOf(attachment.name).toUpperCase(), '路径引用'].filter(Boolean).join(' · ')
+          meta.textContent = attachment.kind === 'folder'
+            ? '文件夹 · 路径引用'
+            : [extensionOf(attachment.name).toUpperCase(), '路径引用'].filter(Boolean).join(' · ')
           body.append(nameEl, meta)
           item.append(icon, body, remove)
           attachRail.append(item)
@@ -1470,8 +1558,36 @@ const plugin: UiPluginDefinition = {
         status.textContent = ''
       }
 
+      /** 文件夹只记路径，由模型用 glob / grep 浏览，不展开成大量文件附件。 */
+      const addFolderFromPath = (path: string, nameHint?: string): void => {
+        pushAttachment({
+          id: `att-${++attachSeq}`,
+          kind: 'folder',
+          name: nameHint ?? fileName(path),
+          path,
+        })
+      }
+
       /** 按路径添加附件：图片读出 base64 一起发；其它文件只记路径。 */
-      const addAttachmentFromPath = async (path: string, nameHint?: string): Promise<void> => {
+      const addAttachmentFromPath = async (
+        path: string,
+        nameHint?: string,
+        isDirectory?: boolean,
+      ): Promise<void> => {
+        if (isDirectory === true) {
+          addFolderFromPath(path, nameHint)
+          return
+        }
+        // 外部调用只给路径时，用 listDir 判断是不是文件夹；读失败按文件处理。
+        if (isDirectory === undefined && bridge?.listDir) {
+          try {
+            await bridge.listDir(path)
+            addFolderFromPath(path, nameHint)
+            return
+          } catch {
+            // 不是文件夹或无权读取：继续按文件处理。
+          }
+        }
         const name = nameHint ?? fileName(path)
         const mediaType = IMAGE_MEDIA_BY_EXT[extensionOf(name)]
         if (mediaType && bridge?.readFileAsBase64) {
@@ -1582,11 +1698,7 @@ const plugin: UiPluginDefinition = {
         draggedPath = null
         draggedDir = false
         if (internalPath) {
-          if (internalIsDir) {
-            status.textContent = '暂不支持把文件夹添加到对话'
-            return
-          }
-          void addAttachmentFromPath(internalPath)
+          void addAttachmentFromPath(internalPath, undefined, internalIsDir)
           return
         }
         for (const file of [...transfer.files]) {
@@ -1634,6 +1746,30 @@ const plugin: UiPluginDefinition = {
         updateActiveTurn()
       }
       log.addEventListener('scroll', onScroll)
+      // 用户一有「往上滚 / 拖滚动条 / 点空白处」的意图就先停掉跟随，
+      // 不能等 scroll 事件：流式内容每 60ms 会写一次 scrollTop，抢在事件之前就会把
+      // 用户刚拖出去的滚动条拽回底部，看起来就是滚动条被锁死。
+      const pauseFollowing = (): void => {
+        if (!following) return
+        following = false
+        updateJump()
+      }
+      log.addEventListener('wheel', (event) => {
+        if (event.deltaY < 0) pauseFollowing()
+      }, { passive: true })
+      log.addEventListener('pointerdown', (event) => {
+        // 只处理落在滚动容器本身上的按下（滚动条、空白区），不打扰内部按钮。
+        if (event.target === log) pauseFollowing()
+      })
+      // 轮次导航条浮在聊天区左侧留白上，滚轮事件到不了聊天列表；直接转发给 log，
+      // 否则鼠标停在数字上时滚轮完全没反应。
+      const onRailWheel = (event: WheelEvent): void => {
+        if (event.deltaY === 0) return
+        if (event.deltaY < 0) pauseFollowing()
+        log.scrollTop += event.deltaY
+        event.preventDefault()
+      }
+      rail.addEventListener('wheel', onRailWheel, { passive: false })
       jump.addEventListener('click', () => {
         following = true
         updateJump()
@@ -1753,14 +1889,22 @@ const plugin: UiPluginDefinition = {
         return currentTurn
       }
 
+      let lastActiveTurn = -1
       const updateActiveTurn = (): void => {
-        if (turns.length === 0) return
+        if (turns.length === 0) {
+          lastActiveTurn = -1
+          return
+        }
         const logTop = log.getBoundingClientRect().top
         let active = 0
         turns.forEach((turn, index) => {
           if (turn.element.getBoundingClientRect().top - logTop <= 120) active = index
         })
+        if (active === lastActiveTurn) return
+        lastActiveTurn = active
         turns.forEach((turn, index) => turn.nav.classList.toggle('active', index === active))
+        // 导航条自身可能因为轮次太多而溢出（滚动条是隐藏的），保证当前轮次始终可见。
+        turns[active]?.nav.scrollIntoView({ block: 'nearest' })
       }
 
       /** 一轮结束：收起过程，摘要里留下模型调用次数与耗时。 */
@@ -1952,16 +2096,16 @@ const plugin: UiPluginDefinition = {
         endTurn()
         const turn = ensureTurn()
         turn.head.replaceChildren()
-        const { files, body } = splitAttachmentPrefix(text)
+        const { files, folders, body } = splitAttachmentPrefix(text)
         const row = element('div', 'chat-msg user chat-user')
         const stack = element('div', 'chat-user-stack')
         appendUserImages(stack, images)
-        if (files.length > 0) {
+        if (files.length > 0 || folders.length > 0) {
           const chips = element('div', 'chat-user-files')
-          for (const path of files) {
+          const appendChip = (path: string, isFolder: boolean): void => {
             const chip = element('span', 'chat-user-file')
             chip.title = path
-            const style = fileTypeStyle(path)
+            const style = isFolder ? folderTypeStyle(false) : fileTypeStyle(path)
             const icon = element('span', '')
             icon.style.color = style.color
             icon.innerHTML = iconMarkup(style, 12)
@@ -1970,6 +2114,8 @@ const plugin: UiPluginDefinition = {
             chip.append(icon, name)
             chips.append(chip)
           }
+          for (const path of folders) appendChip(path, true)
+          for (const path of files) appendChip(path, false)
           stack.append(chips)
         }
         const bubble = element('div', 'chat-bubble')
@@ -2484,6 +2630,7 @@ const plugin: UiPluginDefinition = {
         resetToolGroup()
         rail.replaceChildren()
         rail.hidden = true
+        lastActiveTurn = -1
         resetStream()
         replayedMessages.clear()
         if (searchHighlightTimer !== undefined) clearTimeout(searchHighlightTimer)
@@ -2813,15 +2960,30 @@ const plugin: UiPluginDefinition = {
         closeSelectMenus()
         reasoningMenu.hidden = !open
       })
-      for (const [value, title] of [['agent', 'Agent'], ['creator', 'Creator']] as const) {
+      for (const [value, title] of [['agent', 'Agent'], ['creator', 'Creator'], ['cli-manager', 'CLI Manager']] as const) {
         const option = element('button', 'chat-model-option')
         option.type = 'button'
         const text = element('span', 'chat-model-option-text')
         text.textContent = title
         option.append(text)
         option.addEventListener('click', () => {
+          const previous = modeSelect.value
           modeSelect.value = value
+          notifyMode()
           closeSelectMenus()
+          if (value === 'cli-manager') {
+            sync()
+            // CLI Manager 是独立 builder 会话，由 ui-apps 插件负责创建并切过去。
+            context.events.emit('builder/open', {})
+            status.textContent = '正在打开 CLI Manager…'
+            return
+          }
+          // 从 CLI Manager 切回普通模式：必须离开 builder 会话，
+          // 否则标签是 Agent/Creator，画面和后续发送却仍在 builder 线程里。
+          // 即使 builder 会话还在读取中（sessionId 尚为空），也取消这次打开。
+          if (previous === 'cli-manager' || sessionId?.startsWith('builder-')) {
+            leaveBuilderConversation(true)
+          }
           sync()
         })
         modeList.append(option)
@@ -2856,26 +3018,49 @@ const plugin: UiPluginDefinition = {
         try {
           const detail = await bridge.readSession(id)
           if (revision !== openRevision) return
+          // 换会话只解绑画面，原来在跑的任务留在后台继续。
+          detachView()
           clearConversation()
           // 先记下会话 id：回放用户消息时要用它按 ref 取回图片字节。
           sessionId = id
+          // 模式标签跟着会话类型走：builder 会话就是 CLI Manager，
+          // 普通会话不应该继续显示 CLI Manager（重启恢复时也走这里）。
+          if (id.startsWith('builder-')) {
+            if (modeSelect.value !== 'cli-manager') {
+              modeSelect.value = 'cli-manager'
+              notifyMode()
+              sync()
+            }
+          } else if (modeSelect.value === 'cli-manager') {
+            modeSelect.value = 'agent'
+            notifyMode()
+            sync()
+          }
           for (const [messageIndex, message] of detail.messages.entries()) applyMessage(message, messageIndex)
           // 历史里的最后一轮同样按“已完成”收起过程。
           endTurn()
-          // 会话恢复不能只回放历史：绑定服务端仍在运行的 run，继续接收流与取消状态。
+          // 会话恢复不能只回放历史：把该会话仍在跑的 run 重新绑回画面。
+          // 本地发起的 run 优先用已有记录，避免快照覆盖刚收到的增量。
           if (bridge?.activeRuns) {
             const active = (await bridge.activeRuns()).find((run) => run.sessionId === id)
-            if (active && revision === openRevision) {
-              attachRun(active.runId, true)
-              streamTextRaw = active.streamingText ?? ''
-              streamReasoningRaw = active.streamingReasoning ?? ''
-              if (streamTextRaw) flushMarkdown(ensureStreamText(), streamTextRaw)
-              if (streamReasoningRaw) {
-                const target = ensureStreamReasoning()
-                flushMarkdown(target.body, streamReasoningRaw)
-                target.preview.textContent = compact(streamReasoningRaw)
-              }
+            const record = active
+              ? ensureChatRun(active.runId, id, {
+                  ...(active.streamingText ? { streamingText: active.streamingText } : {}),
+                  ...(active.streamingReasoning ? { streamingReasoning: active.streamingReasoning } : {}),
+                  observed: true,
+                })
+              : runForSession(id)
+            if (record && revision === openRevision) {
+              if (record.sessionId === null) record.sessionId = id
+              attachRun(record.runId, true)
             }
+          }
+          // 这一屏没有在跑的 run 时必须重算一次按钮状态：detachView 只解绑，
+          // 不让输入框停在「当前会话运行中」的禁用状态。
+          sync()
+          // 后台跑失败后切回来：把最后一条失败原因补在对话尾部，避免只看到列表灰点。
+          if (detail.lastError && !runningState) {
+            appendError(`上次运行失败：${detail.lastError.message}`)
           }
           void refreshTodo()
           void refreshShells()
@@ -2908,7 +3093,7 @@ const plugin: UiPluginDefinition = {
           // 记住这次打开的会话：重启（含热重启）后回到这里，而不是停在空白新会话。
           void bridge?.setLastSessionId?.(id)
           if (!targetFound) status.textContent = '会话已打开，但这条记录已更新，无法定位原文'
-          else if (!quiet) {
+          else if (!quiet && !runningState) {
             if (detail.cwd && detail.isCurrentWorkspace === false) {
               status.textContent = `正在查看其他工作区会话；续聊仍在 ${detail.cwd} 中执行，当前工作区未切换`
             } else status.textContent = `已打开会话 ${id.slice(0, 8)}，继续输入即可接着聊`
@@ -2917,6 +3102,21 @@ const plugin: UiPluginDefinition = {
           if (revision !== openRevision) return
           status.textContent = `读取会话失败: ${error instanceof Error ? error.message : String(error)}`
         }
+      }
+
+      /** 离开 builder 会话：清空当前画面，回到普通新对话。 */
+      const leaveBuilderConversation = (force = false): void => {
+        if (!force && !sessionId?.startsWith('builder-')) return
+        openRevision += 1
+        detachView()
+        sessionId = null
+        resetTodo()
+        clearAttachments()
+        clearConversation()
+        void bridge?.setLastSessionId?.(null)
+        context.events.emit('session/opened', {})
+        sync()
+        status.textContent = '已退出 CLI Manager，开始新对话'
       }
 
       /** 重启后回到上次打开的会话（与手机端一致）；只会尝试一次，失败就安静跳过。 */
@@ -2930,6 +3130,11 @@ const plugin: UiPluginDefinition = {
           return
         }
         if (typeof last !== 'string' || !last.trim() || sessionId !== null || runningState) return
+        // CLI Manager 总览会话已废弃：不再把它当作启动默认会话。
+        if (last === 'builder-main') {
+          void bridge?.setLastSessionId?.(null)
+          return
+        }
         let list: UiSessionSummary[] = []
         try {
           list = (await bridge?.listSessions?.()) ?? []
@@ -2947,6 +3152,7 @@ const plugin: UiPluginDefinition = {
       const offOpen = context.events.on('session/open', (payload) => {
         const data = payload as { id?: string; messageIndex?: number; textBlockIndex?: number } | undefined
         if (typeof data?.id !== 'string') return
+        // 模式标签由 openSession 按会话 id 同步，这里只管打开。
         const target = typeof data.messageIndex === 'number' && typeof data.textBlockIndex === 'number'
           ? { messageIndex: data.messageIndex, textBlockIndex: data.textBlockIndex }
           : undefined
@@ -2965,6 +3171,15 @@ const plugin: UiPluginDefinition = {
         void bridge?.setLastSessionId?.(null)
         status.textContent = '会话已删除'
       })
+
+      // 系统通知点击：直接打开通知对应的会话，不再让用户自己去列表里找。
+      const offOpenSession = bridge?.onOpenSession?.((id) => {
+        if (typeof id !== 'string' || !id) return
+        void openSession(id, undefined, true)
+      })
+
+      // 浮层插件（吉祥物）晚于聊天渲染：收到 probe 时把当前绑定回报一次。
+      const offRunProbe = context.events.on('chat/run/probe', () => emitRunBinding())
 
       // 迟到的提问回答由宿主播成新回合：完成后重读当前会话。
       const offSessionUpdated = bridge?.onSessionUpdated?.((payload) => {
@@ -2995,22 +3210,26 @@ const plugin: UiPluginDefinition = {
         'chat/attach',
         (payload) => {
           if (!payload?.path) return
-          if (payload.isDirectory) {
-            status.textContent = '暂不支持把文件夹添加到对话'
-            return
-          }
-          void addAttachmentFromPath(payload.path, payload.name)
+          void addAttachmentFromPath(payload.path, payload.name, payload.isDirectory === true)
           input.focus()
         },
       )
 
       newSession.addEventListener('click', () => {
-        if (runningState) return
+        // 当前会话在跑也可以开新对话：那条 run 转后台，不中断。
+        detachView()
+        // 新建会话意味着离开 CLI Manager 的 builder 线程，模式同步回 Agent。
+        if (modeSelect.value === 'cli-manager') {
+          modeSelect.value = 'agent'
+          notifyMode()
+        }
         sessionId = null
         resetTodo()
         clearAttachments()
         clearConversation()
         void bridge?.setLastSessionId?.(null)
+        context.events.emit('session/opened', {})
+        sync()
         status.textContent = '新会话'
       })
 
@@ -3193,6 +3412,8 @@ const plugin: UiPluginDefinition = {
       })
 
       const sync = (): void => {
+        // 别的会话在跑不影响这一屏的输入；只在状态里提示还有几条在后台。
+        const others = [...chatRuns.values()].filter((run) => run.runId !== runId).length
         send.disabled = runningState || !bridge?.runAgent
         stop.disabled = !runningState
         input.disabled = runningState || !bridge?.runAgent
@@ -3200,24 +3421,40 @@ const plugin: UiPluginDefinition = {
         modelTrigger.disabled = modelSelect.disabled
         modeTrigger.disabled = runningState
         reasoningTrigger.disabled = runningState || reasoningSelect.hidden
-        newSession.disabled = runningState
         if (runningState) closeSelectMenus()
         const model = selectedModel()
         modelControl.label.textContent = model?.name ?? model?.id ?? '模型'
         modelTrigger.title = model ? `${providerLabel(model.provider)} / ${model.id}` : '选择厂商与模型'
-        modeControl.label.textContent = modeSelect.value === 'creator' ? 'Creator' : 'Agent'
+        modeControl.label.textContent = modeSelect.value === 'creator'
+          ? 'Creator'
+          : modeSelect.value === 'cli-manager' ? 'CLI Manager' : 'Agent'
         modeControl.label.title = '运行模式'
         reasoningControl.label.textContent = reasoningSelect.value
           ? `思考: ${reasoningSelect.value}`
           : '思考: 默认'
+        const othersNote = others > 0 ? ` · 另有 ${others} 个会话在运行` : ''
         status.textContent = bridge?.runAgent
-          ? (runningState ? '运行中…' : '就绪')
+          ? (runningState ? `本会话运行中${othersNote}` : `就绪${othersNote}`)
           : '浏览器预览模式：未连接内核'
       }
 
-      const finish = (): void => {
-        runningState = false
+      /** 把画面从当前 run 上解绑：运行继续，后台事件只更新记录。 */
+      const detachView = (): void => {
         runId = null
+        runningState = false
+        observedRun = false
+        observedFinished = false
+        running.hidden = true
+        resetStream()
+        pendingUsage = undefined
+        pendingReason = undefined
+        emitRunBinding('detached')
+      }
+
+      const finish = (): void => {
+        if (runId !== null) chatRuns.delete(runId)
+        runId = null
+        runningState = false
         observedRun = false
         observedFinished = false
         running.hidden = true
@@ -3226,6 +3463,7 @@ const plugin: UiPluginDefinition = {
         sync()
         pendingUsage = undefined
         pendingReason = undefined
+        emitRunBinding('finished')
       }
 
       /**
@@ -3248,34 +3486,79 @@ const plugin: UiPluginDefinition = {
       }
 
       // ── 流式与事件 ──
+      /** 广播当前画面绑定的运行：吉祥物等插件据此只跟当前会话，不跟后台任务。 */
+      const emitRunBinding = (reason: 'attached' | 'detached' | 'finished' = runningState ? 'attached' : 'detached'): void => {
+        context.events.emit('chat/run/bound', {
+          runId: runningState ? runId : null,
+          active: runningState,
+          sessionId: runningState ? sessionId : null,
+          reason,
+        })
+      }
+
       /** 任一端发起都走同一套运行绑定；观察者由 turn/end 收尾，而非等本机 RPC。 */
       const attachRun = (id: string, observed: boolean): void => {
         if (runningState && runId === id) return
-        if (runningState && runId !== id) return
+        // 切到另一条 run 时只解绑旧画面，绝不动它的运行。
+        if (runId !== null && runId !== id) detachView()
+        const record = chatRuns.get(id)
         runId = id
         runningState = true
         observedRun = observed
-        observedFinished = false
+        observedFinished = record?.finished === true
         running.hidden = false
         following = true
+        if (record) {
+          // 切回仍在跑的会话时用本地缓冲恢复流式正文，比重新读会话更及时。
+          streamTextRaw = record.streamingText
+          streamReasoningRaw = record.streamingReasoning
+          if (streamTextRaw) flushMarkdown(ensureStreamText(), streamTextRaw)
+          if (streamReasoningRaw) {
+            const target = ensureStreamReasoning()
+            flushMarkdown(target.body, streamReasoningRaw)
+            target.preview.textContent = compact(streamReasoningRaw)
+          }
+        }
         sync()
+        emitRunBinding('attached')
       }
 
-      /** 新会话的 sessionId 由第一条事件建立；不能让桌面启动的 run 被 runId 过滤丢掉。 */
+      /**
+       * 其它来源（手机、界面重载前）发起的运行：只登记，不抢当前画面。
+       * 只有它恰好属于正开着的会话时，才绑回来继续显示流。
+       */
       const offRemoteState = bridge?.onAgentState?.((payload) => {
-        if (!payload.active || payload.origin !== 'remote') return
-        if (runningState || (payload.sessionId && sessionId && payload.sessionId !== sessionId)) return
-        if (payload.sessionId) sessionId = payload.sessionId
-        attachRun(payload.runId, true)
+        if (payload.origin !== 'remote') return
+        if (!payload.active) {
+          if (payload.runId === runId) {
+            if (observedRun) finish()
+          } else {
+            chatRuns.delete(payload.runId)
+            sync()
+          }
+          return
+        }
+        const record = ensureChatRun(payload.runId, payload.sessionId ?? null, { observed: true })
+        if (payload.sessionId && record.sessionId === null) record.sessionId = payload.sessionId
+        if (payload.sessionId && sessionId !== null && payload.sessionId === sessionId && !runningState) {
+          attachRun(payload.runId, true)
+        } else {
+          sync()
+        }
       })
 
       const offDelta = bridge?.onAgentDelta?.((payload: UiAgentDeltaEnvelope) => {
-        if (payload.runId !== runId) return
+        const record = chatRuns.get(payload.runId)
+        if (!record) return
         if (payload.delta.kind === 'text') {
+          record.streamingText += payload.delta.text
+          if (payload.runId !== runId) return
           const body = ensureStreamText()
           streamTextRaw += payload.delta.text
           streamMarkdown(body, streamTextRaw)
         } else {
+          record.streamingReasoning += payload.delta.text
+          if (payload.runId !== runId) return
           const target = ensureStreamReasoning()
           streamReasoningRaw += payload.delta.text
           streamMarkdown(target.body, streamReasoningRaw)
@@ -3291,12 +3574,36 @@ const plugin: UiPluginDefinition = {
       })
 
       const offEvents = bridge?.onAgentEvent?.((payload: UiAgentEventEnvelope) => {
-        if (payload.runId !== runId) return
+        const record = chatRuns.get(payload.runId)
+        if (!record) return
         // 新会话的第一条消息就要能取回图片：信封里的 sessionId 比 runAgent 返回值先到。
-        if (sessionId === null && typeof payload.sessionId === 'string' && payload.sessionId !== '') {
-          sessionId = payload.sessionId
+        if (record.sessionId === null && typeof payload.sessionId === 'string' && payload.sessionId !== '') {
+          record.sessionId = payload.sessionId
+          if (sessionId === null && payload.runId === runId) {
+            sessionId = payload.sessionId
+            // 新会话一建立就登记为「当前画面」：宿主的未读判断依赖它。
+            void bridge?.setLastSessionId?.(payload.sessionId)
+          }
         }
         const event = payload.event
+        // 助手消息落盘后流式缓冲就该清零（与远程运行快照同一口径），
+        // 否则切回该会话时会把已经写进历史的步骤再画一遍。
+        if (event.type === 'message') {
+          const role = (event.data as { message?: { role?: unknown } } | undefined)?.message?.role
+          if (role === 'assistant') {
+            record.streamingText = ''
+            record.streamingReasoning = ''
+          }
+        }
+        if (payload.runId !== runId) {
+          // 后台运行：只记录收尾，不动当前画面。
+          if (event.type === 'turn/end') {
+            record.finished = true
+            chatRuns.delete(payload.runId)
+            sync()
+          }
+          return
+        }
         if (observedRun && observedFinished) return
         if (observedRun && event.type === 'turn/end') observedFinished = true
 
@@ -3415,8 +3722,13 @@ const plugin: UiPluginDefinition = {
         const prompt = input.value.trim()
         if (!prompt) return
 
-        // 附件：图片随请求发 image parts，其它文件以路径清单形式交给模型的 read 工具。
-        const referencePaths = attachments
+        // 附件：图片随请求发 image parts；文件与文件夹以路径清单交给模型浏览。
+        const filePaths = attachments
+          .filter((item) => item.kind !== 'folder')
+          .map((item) => item.path)
+          .filter((path): path is string => typeof path === 'string' && path.length > 0)
+        const folderPaths = attachments
+          .filter((item) => item.kind === 'folder')
           .map((item) => item.path)
           .filter((path): path is string => typeof path === 'string' && path.length > 0)
         const images = attachments
@@ -3426,13 +3738,16 @@ const plugin: UiPluginDefinition = {
             data: item.data as string,
             ...(item.name ? { name: item.name } : {}),
           }))
-        const outgoing = buildAttachmentPrompt(referencePaths, prompt)
+        const outgoing = buildAttachmentPrompt(filePaths, folderPaths, prompt)
         clearAttachments()
 
+        // 每次发送登记一条会话级运行；记录与画面分开，切走只解绑画面。
+        const currentRun = crypto.randomUUID()
+        const record = ensureChatRun(currentRun, sessionId, { observed: false })
+        runId = currentRun
         runningState = true
         observedRun = false
         observedFinished = false
-        runId = crypto.randomUUID()
         pendingUsage = undefined
         pendingReason = undefined
         input.value = ''
@@ -3443,7 +3758,6 @@ const plugin: UiPluginDefinition = {
         running.hidden = false
         sync()
 
-        const currentRun = runId
         const model = selectedModel()
         const reasoning = reasoningSelect.hidden ? '' : reasoningSelect.value
         const creator = modeSelect.value === 'creator'
@@ -3465,10 +3779,17 @@ const plugin: UiPluginDefinition = {
             } | undefined
             const id = data?.sessionId
             if (typeof id === 'string') {
-              sessionId = id
-              context.events.emit('session/opened', { id })
-              void refreshTodo()
+              record.sessionId = id
+              // 会话 id 回填只作用于仍绑在画面上的这一轮，后台 run 不抢当前会话。
+              if (runId === currentRun) {
+                sessionId = id
+                context.events.emit('session/opened', { id })
+                void bridge?.setLastSessionId?.(id)
+                void refreshTodo()
+              }
             }
+            // 已经切到别的会话：本轮继续在后台跑，收尾交给事件，不动当前画面。
+            if (runId !== currentRun) return
             // 脚本/命令直接写出的文件由宿主的工作区监听补齐（工具上报过的不会重复计数）。
             if (currentTurn) mergeDetectedChanges(currentTurn, { changes: data?.fileChanges })
             completeRun(
@@ -3477,7 +3798,13 @@ const plugin: UiPluginDefinition = {
             )
           })
           .catch((error: unknown) => {
-            if (runId !== currentRun) return
+            if (runId !== currentRun) {
+              // 后台失败：错误已写进会话日志，打开该会话时能看到原因。
+              record.finished = true
+              chatRuns.delete(currentRun)
+              sync()
+              return
+            }
             appendError(`请求失败: ${error instanceof Error ? error.message : String(error)}`)
             finish()
           })
@@ -3541,6 +3868,8 @@ const plugin: UiPluginDefinition = {
         offModels()
         offOpen()
         offRemoved()
+        offOpenSession?.()
+        offRunProbe()
         offSessionUpdated?.()
         offWorkspace()
         offAttach()
@@ -3552,6 +3881,7 @@ const plugin: UiPluginDefinition = {
         root.removeEventListener('dragleave', onDragLeave)
         root.removeEventListener('drop', onDrop)
         log.removeEventListener('scroll', onScroll)
+        rail.removeEventListener('wheel', onRailWheel)
         column.removeEventListener('click', onLinkClick)
         document.removeEventListener('pointerdown', onDocumentPointerDown)
         document.removeEventListener('keydown', onDocumentKeyDown)

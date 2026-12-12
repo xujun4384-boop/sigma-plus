@@ -65,6 +65,10 @@
       "path": "plugins/ui-sessions"
     },
     {
+      "id": "ui-apps",
+      "path": "plugins/ui-apps"
+    },
+    {
       "id": "ui-schedule",
       "path": "plugins/ui-schedule"
     },

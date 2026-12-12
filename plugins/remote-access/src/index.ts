@@ -18,7 +18,7 @@ import type {
 } from '@sigma-plus/core'
 import { AgentBridge, SessionBusyError, type AgentRuntimeEvent, type WorkspaceService } from './agent-bridge.ts'
 import type { EventBus } from '@sigma-plus/core'
-import { countConversationTurns, replayMessages } from '@sigma-plus/core'
+import { countConversationTurns, countUnreadReplies, replayMessages } from '@sigma-plus/core'
 import type { AuthResult, DispatchContext, PairOutcome } from './client-session.ts'
 import { RemoteError, errorMessage } from './errors.ts'
 import { RemoteHub } from './hub.ts'
@@ -47,6 +47,7 @@ import {
   type FileEntryInfo,
   type BrowseInfo,
   type SettingsSnapshot,
+  type UnreadBridge,
 } from './protocol.ts'
 import { tokenMatches } from './token.ts'
 
@@ -175,6 +176,8 @@ interface SessionSummary {
   messageCount: number
   /** 正在运行 / 最近一轮完成 / 中断 / 失败：由运行登记与持久事件共同决定。 */
   status: SessionTurnStatus
+  /** 上次看过之后又完成的回合数；0 表示没有未读。 */
+  unreadCount: number
   model?: string
   provider?: string
 }
@@ -536,11 +539,13 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
       case METHOD.modelsList:
         return llm.listModels()
       case METHOD.sessionsList:
-        return listSessions(sessions, workspace, params, bridge.activeRuns())
+        return listSessions(sessions, workspace, params, bridge.activeRuns(), ctx.get<UnreadBridge>('unread-bridge'))
       case METHOD.sessionsRead:
         return readSession(sessions, params)
+      case METHOD.sessionsMarkRead:
+        return markSessionRead(ctx, params)
       case METHOD.sessionsDelete:
-        return deleteSession(sessions, hub, params)
+        return deleteSession(sessions, hub, params, bridge)
       case METHOD.workspaceState:
         return currentWorkspace(ctx, workspace)
       case METHOD.workspaceSelect:
@@ -613,6 +618,7 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
   register(METHOD.modelsList, '列出可用模型')
   register(METHOD.sessionsList, '列出当前工作区的会话')
   register(METHOD.sessionsRead, '读取一个会话的完整事件')
+  register(METHOD.sessionsMarkRead, '把一个会话标记为已读到最新')
   register(METHOD.sessionsDelete, '删除会话并通知所有已连接设备')
   register(METHOD.workspaceState, '读取当前目标文件夹与附加目录')
   register(METHOD.workspaceSelect, '切换目标文件夹（与电脑端同步）')
@@ -860,12 +866,14 @@ async function listSessions(
   workspace: WorkspaceService,
   params: unknown,
   activeRuns: readonly ActiveRunInfo[] = [],
+  unread?: UnreadBridge,
 ): Promise<{ items: SessionSummary[]; total: number }> {
   const data = isRecord(params) ? params : {}
   const limit = clampInt(data.limit, 50, 1, 100)
   const offset = clampInt(data.offset, 0, 0, 10_000)
   const roots = workspace.roots().map(pathKey)
   const runningSessions = new Set(activeRuns.map((run) => run.sessionId).filter(Boolean))
+  const unreadSince = unread ? await unread.unreadSince() : undefined
   const ids = await sessions.list()
   const items: SessionSummary[] = []
 
@@ -885,6 +893,7 @@ async function listSessions(
     if (typeof meta.parentSessionId === 'string' && meta.parentSessionId) continue
     const last = events[events.length - 1]
     const updatedAt = last?.ts ?? events[0]?.ts ?? new Date().toISOString()
+    const readAt = unread ? unread.readAt(id) ?? unreadSince : undefined
     items.push({
       id,
       title: sessionTitle(events),
@@ -893,13 +902,29 @@ async function listSessions(
       turnCount: countTurns(events),
       messageCount: countTurns(events),
       status: runningSessions.has(id) ? 'running' : sessionTurnStatus(events),
+      unreadCount: countUnreadReplies(events, readAt),
       ...(typeof meta.model === 'string' ? { model: meta.model } : {}),
       ...(typeof meta.provider === 'string' ? { provider: meta.provider } : {}),
     })
   }
 
-  items.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+  // 运行中的会话置顶，其余按更新时间：并行的任务不会被翻页挤掉。
+  items.sort((left, right) => (
+    Number(right.status === 'running') - Number(left.status === 'running')
+    || right.updatedAt.localeCompare(left.updatedAt)
+  ))
   return { items: items.slice(offset, offset + limit), total: items.length }
+}
+
+/** 手机端打开 / 正在看的会话：与电脑端共用同一份阅读位置。 */
+async function markSessionRead(ctx: Context, params: unknown): Promise<{ ok: boolean; id: string }> {
+  const data = isRecord(params) ? params : {}
+  const id = readString(data.sessionId) ?? readString(data.id)
+  if (!id) throw new RemoteError(ERROR_CODE.badRequest, '缺少 sessionId')
+  assertSessionId(id)
+  const at = readString(data.at)
+  await ctx.get<UnreadBridge>('unread-bridge')?.markRead(id, at)
+  return { ok: true, id }
 }
 
 async function readSession(sessions: SessionStore, params: unknown): Promise<unknown> {
@@ -917,11 +942,16 @@ async function deleteSession(
   sessions: SessionStore,
   hub: RemoteHub,
   params: unknown,
+  bridge: AgentBridge,
 ): Promise<{ ok: boolean; id: string }> {
   const data = isRecord(params) ? params : {}
   const id = readString(data.sessionId) ?? readString(data.id)
   if (!id) throw new RemoteError(ERROR_CODE.badRequest, '缺少 sessionId')
   assertSessionId(id)
+  // 运行中的会话不能删：桌面端也有同样的守卫，这里避免手机绕过。
+  if (bridge.activeRuns().some((run) => run.sessionId === id)) {
+    throw new RemoteError(ERROR_CODE.sessionBusy, '会话正在运行，不能删除')
+  }
   await sessions.remove(id)
   hub.publish(TOPIC.sessionDeleted, { id })
   return { ok: true, id }

@@ -1074,8 +1074,12 @@
                 "customPlaceholder": "填写账号里已开通的 Seedream 模型 ID",
                 "options": [
                   {
+                    "value": "doubao-seedream-5-5-261028",
+                    "label": "Seedream 5.5（推荐）"
+                  },
+                  {
                     "value": "doubao-seedream-4-5-251128",
-                    "label": "Seedream 4.5（默认）"
+                    "label": "Seedream 4.5"
                   },
                   {
                     "value": "doubao-seedream-4-0-250828",
@@ -1086,7 +1090,7 @@
                     "label": "Seedream 3.0（仅文生图）"
                   }
                 ],
-                "help": "必须填写账号已开通的模型 ID；图生图建议使用 4.x"
+                "help": "必须填写账号已开通的模型 ID；图生图建议使用 5.x"
               },
               {
                 "credential": "DOUBAO_IMAGE_BASE_URL",
@@ -1215,16 +1219,16 @@
                 "customPlaceholder": "填写账号已开通的 Seedance 模型 ID 或 Endpoint ID",
                 "options": [
                   {
-                    "value": "doubao-seedance-2-0-fast-260128",
-                    "label": "Seedance 2.0 fast（默认）"
-                  },
-                  {
                     "value": "doubao-seedance-2-5-260628",
-                    "label": "Seedance 2.5（支持参考图/视频/音频）"
+                    "label": "Seedance 2.5（默认，支持参考图/视频/音频）"
                   },
                   {
                     "value": "doubao-seedance-2-5-flash-261115",
                     "label": "Seedance 2.5 flash（更快更便宜）"
+                  },
+                  {
+                    "value": "doubao-seedance-2-0-fast-260128",
+                    "label": "Seedance 2.0 fast（最高 15 秒 / 9 张参考图）"
                   },
                   {
                     "value": "doubao-seedance-2-0-260128",

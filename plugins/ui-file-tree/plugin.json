@@ -4,6 +4,6 @@
   "version": "0.1.0",
   "kind": "ui",
   "runtime": "browser",
-  "description": "只读文件树，点击文件通过事件总线通知预览区",
+  "description": "文件树：目录浏览、右键文件操作，以及按文件名/文件内容的模糊查找；点击文件通过事件总线通知预览区",
   "entry": "./src/index.ts"
 }

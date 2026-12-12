@@ -13,5 +13,18 @@ credentials.json
 *.tmp
 *.spill
 
+# 运行期目录：内核 home（.sigma-plus 之外的另一套）与本地临时工作区
+.sigma2.0/
+
+# 本地素材/导出产物：体积大、与构建无关，不进仓库（只忽略仓库根目录下的同名目录，
+# 不能写成裸 assets/，否则会把 apps/desktop/assets 这类应用资源一起忽略掉）
+/assets/
+/figma-output/
+/apps/desktop/figma-output/
+
+# 启动器与配置的本地备份
+*.vbs.bak*
+*.bak-before-*
+
 # 体积过大的第三方资产：新环境需自行获取（见 HANDOFF.md 第 6 节）
 mcp/office/assets/*.pyz

@@ -168,7 +168,7 @@ test('豆包生图：文生图/图生图请求体、落盘与附件返回', asyn
     assert.equal(imageBlock?.data, PNG_BASE64)
 
     const first = captured[0]!
-    assert.equal(first.model, 'doubao-seedream-4-5-251128')
+    assert.equal(first.model, 'doubao-seedream-5-5-261028')
     assert.equal(first.size, '1K')
     assert.equal(first.watermark, false)
     assert.equal(first.response_format, 'url')

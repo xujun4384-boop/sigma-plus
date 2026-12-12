@@ -17,6 +17,7 @@ export interface JsonSchema {
    * 表单渲染提示，不影响校验：
    * - reasoning-efforts：思考档位多选
    * - reasoning-level：从同级 reasoningEfforts 里选一个档位
+   * - reasoning-params：按同级 reasoningEfforts 逐个编辑档位请求参数
    * hidden=true 时表单不展示该字段，但仍会校验与原样保留。
    */
   format?: string

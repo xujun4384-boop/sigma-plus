@@ -26,6 +26,7 @@ const STYLE = `
   line-height: 20px;
 }
 .approval-title { margin: 0; font-size: 15px; font-weight: 600; }
+.approval-session { margin: 0; color: var(--brand-text); font-size: 12px; }
 .approval-reason { margin: 0; color: var(--text-muted); }
 .approval-detail {
   margin: 0;
@@ -79,6 +80,15 @@ function show(request: UiApprovalRequest, addStyle: (css: string) => () => void,
   title.textContent = request.title || '需要你的批准'
   card.append(title)
 
+  // 并行运行时同时可能有多个会话等待确认：标明来源，避免点错。
+  const who = request.sessionTitle || request.sessionId
+  if (who) {
+    const session = document.createElement('p')
+    session.className = 'approval-session'
+    session.textContent = `会话：${request.sessionTitle ?? who.slice(0, 8)}`
+    card.append(session)
+  }
+
   if (request.reason) {
     const reason = document.createElement('p')
     reason.className = 'approval-reason'
@@ -110,20 +120,8 @@ function show(request: UiApprovalRequest, addStyle: (css: string) => () => void,
   root.append(card)
   document.body.append(root)
 
-  reject.addEventListener('click', () => {
-    try {
-      answer(false)
-    } finally {
-      close()
-    }
-  })
-  allow.addEventListener('click', () => {
-    try {
-      answer(true)
-    } finally {
-      close()
-    }
-  })
+  reject.addEventListener('click', () => answer(false))
+  allow.addEventListener('click', () => answer(true))
 }
 
 const plugin: UiPluginDefinition = {
@@ -138,16 +136,47 @@ const plugin: UiPluginDefinition = {
       const bridge = context.bridge?.approvals
       if (!bridge) return () => close()
 
-      const offRequest = bridge.onRequest((request) => {
+      // 并行运行可能同时有多条审批：排队逐个确认，后到的不顶掉前一条。
+      const queue: UiApprovalRequest[] = []
+      let current: UiApprovalRequest | null = null
+
+      const next = (): void => {
+        if (current !== null) return
+        const request = queue.shift()
+        if (!request) return
+        current = request
         show(request, context.addStyle, (allow) => {
+          if (current?.id === request.id) current = null
+          close()
+          next()
           void bridge.answer(request.id, allow).catch(() => undefined)
         })
+      }
+
+      const settled = (id: string): void => {
+        if (current?.id === id) {
+          current = null
+          close()
+          next()
+          return
+        }
+        // 已经处理过的请求：把它从队列里剔除；不影响当前卡片。
+        const index = queue.findIndex((item) => item.id === id)
+        if (index >= 0) queue.splice(index, 1)
+      }
+
+      const offRequest = bridge.onRequest((request) => {
+        if (current?.id === request.id || queue.some((item) => item.id === request.id)) return
+        queue.push(request)
+        next()
       })
-      const offSettled = bridge.onSettled?.(() => close())
+      const offSettled = bridge.onSettled?.((payload) => settled(payload.id))
 
       return () => {
         offRequest()
         offSettled?.()
+        current = null
+        queue.length = 0
         close()
       }
     },

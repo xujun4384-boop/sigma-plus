@@ -1,0 +1,24 @@
+{
+  "id": "ui-apps",
+  "name": "应用",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "应用工作台：每个 App 一条 App Operator 对话，以及状态、事件、日志、命令",
+  "entry": "./src/index.ts",
+  "permissions": [
+    "rpc:app-runtime:list",
+    "rpc:app-runtime:get",
+    "rpc:app-runtime:builder_open",
+    "rpc:app-runtime:start",
+    "rpc:app-runtime:stop",
+    "rpc:app-runtime:reload",
+    "rpc:app-runtime:set_autostart",
+    "rpc:app-runtime:command",
+    "rpc:app-runtime:operator_open",
+    "rpc:app-runtime:operator_send",
+    "rpc:app-runtime:operator_poll",
+    "rpc:app-runtime:operator_cancel",
+    "rpc:app-runtime:operator_confirm"
+  ]
+}

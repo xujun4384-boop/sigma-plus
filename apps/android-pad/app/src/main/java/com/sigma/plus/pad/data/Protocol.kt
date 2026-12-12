@@ -16,6 +16,7 @@ object Methods {
     const val SESSIONS_LIST = "sessions.list"
     const val SESSIONS_READ = "sessions.read"
     const val SESSIONS_DELETE = "sessions.delete"
+    const val SESSIONS_MARK_READ = "sessions.markRead"
     const val AGENT_RUN = "agent.run"
     const val AGENT_CANCEL = "agent.cancel"
     const val AGENT_ACTIVE = "agent.active"
@@ -82,6 +83,8 @@ data class SessionSummary(
     /** 对话轮数：一条用户输入算一轮，不含模型的过程旁白。 */
     val turnCount: Int,
     val status: SessionStatus = SessionStatus.Interrupted,
+    /** 上次看过之后又完成的回合数；0 表示没有未读。旧宿主不下发时按 0 处理。 */
+    val unreadCount: Int = 0,
     val model: String?,
     val provider: String?,
 )

@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -73,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.sigma.plus.remote.data.ConnState
 import com.sigma.plus.remote.data.SessionStatus
 import com.sigma.plus.remote.data.SessionSummary
@@ -426,7 +429,9 @@ private fun SessionCard(
                 }
             }
             Column(horizontalAlignment = Alignment.End) {
+                if (session.unreadCount > 0) UnreadBadge(session.unreadCount)
                 session.updatedAtLabel?.let { label ->
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = label,
                         style = MaterialTheme.typography.bodySmall,
@@ -436,6 +441,28 @@ private fun SessionCard(
                 }
             }
         }
+    }
+}
+
+/** 未读回复数：和电脑端一样用主题色气泡，超过 99 只显示 99+。 */
+@Composable
+private fun UnreadBadge(count: Int) {
+    Box(
+        modifier = Modifier
+            .heightIn(min = 18.dp)
+            .widthIn(min = 18.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = if (count > 99) "99+" else count.toString(),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onPrimary,
+            maxLines = 1,
+        )
     }
 }
 

@@ -7,7 +7,7 @@
  *
  * 环境变量：
  *   DOUBAO_IMAGE_API_KEY    必填，火山引擎 Ark API Key
- *   DOUBAO_IMAGE_MODEL      可选，默认 doubao-seedream-4-5-251128
+ *   DOUBAO_IMAGE_MODEL      可选，默认 doubao-seedream-5-5-261028
  *   DOUBAO_IMAGE_BASE_URL   可选，默认 https://ark.cn-beijing.volces.com/api/v3
  *   DOUBAO_IMAGE_TIMEOUT_MS 可选，默认 180000
  */
@@ -18,7 +18,7 @@ import { extname, isAbsolute, join, resolve as resolvePath } from 'node:path'
 
 const SERVER_INFO = { name: 'sigma-doubao-image', version: '0.1.0' }
 const DEFAULT_PROTOCOL = '2024-11-05'
-const DEFAULT_MODEL = 'doubao-seedream-4-5-251128'
+const DEFAULT_MODEL = 'doubao-seedream-5-5-261028'
 const DEFAULT_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3'
 const DEFAULT_SIZE = '2K'
 const DEFAULT_TIMEOUT_MS = 180000

@@ -122,6 +122,8 @@ export interface UiPreviewView {
   /** 同一个 id 复用同一个 tab。 */
   id: string
   title: string
+  /** true 时只在标签栏挂一个后台标签，不抢当前预览焦点。 */
+  background?: boolean
   render(container: HTMLElement): void | (() => void)
 }
 
@@ -386,13 +388,13 @@ const plugin: UiPluginDefinition = {
         void renderBody()
       }
 
-      const openTab = (next: Tab): void => {
+      const openTab = (next: Tab, activate = true): void => {
         const now = Date.now()
-        const withinWindow = now - lastClickAt < REPLACE_WINDOW_MS
-        lastClickAt = now
+        const withinWindow = activate && now - lastClickAt < REPLACE_WINDOW_MS
+        if (activate) lastClickAt = now
         const existing = tabs.find((t) => t.path === next.path)
         if (existing) {
-          activePath = next.path
+          if (activate) activePath = next.path
         } else if (withinWindow && activePath) {
           // 在替换窗口内：替换当前活动 tab
           const idx = tabs.findIndex((t) => t.path === activePath)
@@ -401,10 +403,10 @@ const plugin: UiPluginDefinition = {
           activePath = next.path
         } else {
           tabs.push(next)
-          activePath = next.path
+          if (activate) activePath = next.path
         }
         renderTabs()
-        void renderBody()
+        if (activate && activePath === next.path) void renderBody()
       }
 
       const openFile = (path: string, name: string, extension: string): void => {
@@ -412,7 +414,10 @@ const plugin: UiPluginDefinition = {
       }
 
       const openView = (view: UiPreviewView): void => {
-        openTab({ path: `view:${view.id}`, name: view.title, extension: 'view', view })
+        openTab(
+          { path: `view:${view.id}`, name: view.title, extension: 'view', view },
+          view.background !== true,
+        )
       }
 
       const renderBody = async (): Promise<void> => {

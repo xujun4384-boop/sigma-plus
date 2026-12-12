@@ -20,7 +20,17 @@ const STYLE = `
   cursor: pointer;
 }
 .sessions-refresh:hover { color: var(--brand-text); border-color: var(--brand); }
-.sessions-status { margin: 0; font-size: 12px; color: var(--text-muted); }
+.sessions-status {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  /* 运行中数量改变时不要让标题换行，否则整列会上下跳一格。 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .sessions-list { display: flex; flex-direction: column; gap: 2px; overflow: auto; min-height: 0; }
 .sessions-row { display: flex; align-items: center; gap: 4px; }
 .sessions-item {
@@ -65,6 +75,8 @@ const STYLE = `
 }
 .sessions-row:hover .sessions-delete,
 .sessions-delete:focus-visible { opacity: 1; }
+.sessions-delete:disabled,
+.sessions-row:hover .sessions-delete:disabled { opacity: 0; cursor: default; }
 .sessions-delete:hover { color: #e8463a; background: var(--surface-muted); }
 .sessions-title {
   font-size: 13px;
@@ -72,7 +84,30 @@ const STYLE = `
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.sessions-meta { font-size: 12px; color: var(--text-muted); }
+.sessions-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  /* 时间与轮数只占一行：换行会让整行高度变化，列表看起来在跳。 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 未读回复：主题蓝气泡 + 数字，封顶 99+；正在看的会话不显示。 */
+.sessions-badge {
+  flex: none;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--brand);
+  /* 深色主题的蓝偏亮、浅色主题的蓝偏深，用背景色当文字色两边都够对比。 */
+  color: var(--bg);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.sessions-badge[hidden] { display: none; }
 .sessions-search { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
 .sessions-search-input {
   width: 100%; min-width: 0; box-sizing: border-box; padding: 6px 8px;
@@ -145,6 +180,8 @@ const plugin: UiPluginDefinition = {
       scopes.className = 'sessions-scopes'
       let scope: UiSessionSearchScope = 'workspace'
       let searchRevision = 0
+      /** 列表读取的序号：并发刷新时只让最后一次结果落到界面。 */
+      let listRevision = 0
       let searchTimer: ReturnType<typeof setTimeout> | undefined
       for (const [value, label] of [['workspace', '当前工作区'], ['global', '全局']] as const) {
         const button = document.createElement('button')
@@ -170,85 +207,145 @@ const plugin: UiPluginDefinition = {
       const bridge = context.bridge
       let disposed = false
       let current: string | null = null
+      /** 运行状态事件在并行时会连续到来：合并成一次静默刷新，避免列表闪“读取中”。 */
+      let refreshTimer: ReturnType<typeof setTimeout> | undefined
 
       const highlight = (items: HTMLElement[]): void => {
         for (const item of items) {
           const target = item.querySelector<HTMLElement>('.sessions-item') ?? item
-          if (target.dataset.sessionId === current) target.dataset.active = 'true'
+          const active = target.dataset.sessionId === current
+          if (active) target.dataset.active = 'true'
           else delete target.dataset.active
+          // 正在看的会话不显示未读气泡；切走时再按数据恢复，避免误藏。
+          const badge = item.querySelector<HTMLElement>('.sessions-badge')
+          if (badge) badge.hidden = active || badge.dataset.unread === '0'
         }
       }
 
+      /** 按会话 id 复用行：状态刷新只改变化的那几行，列表不整体重建。 */
+      const rows = new Map<string, HTMLElement>()
+
+      const createRow = (session: UiSessionSummary, signature: string): HTMLElement => {
+        const row = document.createElement('div')
+        row.className = 'sessions-row'
+        row.dataset.signature = signature
+
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'sessions-item'
+        button.dataset.sessionId = session.id
+
+        const state = document.createElement('span')
+        state.className = 'sessions-state'
+        const stateKind = session.status === 'running'
+          ? 'running'
+          : session.status === 'completed' ? 'completed' : 'interrupted'
+        state.dataset.state = stateKind
+        state.innerHTML = stateKind === 'running'
+          ? '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2a6 6 0 1 1-5.2 3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>'
+          : stateKind === 'completed' ? CHECK_ICON : WAIT_ICON
+        state.title = stateKind === 'running' ? '正在运行' : stateKind === 'completed' ? '最近一轮已完成' : '最近一轮中断或失败'
+
+        const title = document.createElement('span')
+        title.className = 'sessions-title'
+        title.textContent = session.title || session.id.slice(0, 8)
+
+        const titleRow = document.createElement('span')
+        titleRow.className = 'sessions-title-row'
+        titleRow.append(state, title)
+
+        const meta = document.createElement('span')
+        meta.className = 'sessions-meta'
+        // 轮数缺失（主进程产物比 UI 插件旧）时宁可不显示，也不要露出 undefined。
+        const turns = session.turnCount
+        meta.textContent = [
+          formatTime(session.updatedAt),
+          typeof turns === 'number' && turns > 0 ? `${turns} 轮` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+
+        button.append(titleRow, meta)
+        button.addEventListener('click', () => {
+          current = session.id
+          highlight([...list.children] as HTMLElement[])
+          context.events.emit('session/open', { id: session.id })
+        })
+
+        const remove = document.createElement('button')
+        remove.type = 'button'
+        remove.className = 'sessions-delete'
+        // 运行中的会话不能删：日志被删而 run 还在写会留下半截文件。
+        remove.disabled = session.status === 'running'
+        remove.title = remove.disabled ? '运行中不能删除' : '删除会话'
+        remove.innerHTML = TRASH_ICON
+        remove.addEventListener('click', (event) => {
+          event.stopPropagation()
+          if (remove.disabled) return
+          void removeSession(session)
+        })
+
+        // 未读回复气泡：数字来自宿主，正在看的会话由 highlight 隐藏。
+        const unread = typeof session.unreadCount === 'number' && session.unreadCount > 0
+          ? Math.floor(session.unreadCount)
+          : 0
+        const badge = document.createElement('span')
+        badge.className = 'sessions-badge'
+        badge.dataset.unread = String(unread)
+        badge.hidden = unread === 0
+        badge.textContent = unread > 99 ? '99+' : String(unread)
+        badge.title = `${unread} 条未读回复`
+        badge.setAttribute('aria-label', `${unread} 条未读回复`)
+
+        row.append(button, badge, remove)
+        return row
+      }
+
       const render = (sessions: UiSessionSummary[]): void => {
-        list.replaceChildren()
         if (sessions.length === 0) {
+          rows.clear()
+          list.replaceChildren()
           status.textContent = '当前文件夹还没有会话'
           return
         }
-        status.textContent = `当前文件夹 ${sessions.length} 个会话`
 
-        const rows = sessions.map((session) => {
-          const row = document.createElement('div')
-          row.className = 'sessions-row'
+        const running = sessions.filter((session) => session.status === 'running').length
+        const nextStatus = running > 0
+          ? `当前文件夹 ${sessions.length} 个会话 · ${running} 个运行中`
+          : `当前文件夹 ${sessions.length} 个会话`
+        if (status.textContent !== nextStatus) status.textContent = nextStatus
 
-          const button = document.createElement('button')
-          button.type = 'button'
-          button.className = 'sessions-item'
-          button.dataset.sessionId = session.id
-
-          const state = document.createElement('span')
-          state.className = 'sessions-state'
-          const stateKind = session.status === 'running'
-            ? 'running'
-            : session.status === 'completed' ? 'completed' : 'interrupted'
-          state.dataset.state = stateKind
-          state.innerHTML = stateKind === 'running'
-            ? '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2a6 6 0 1 1-5.2 3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>'
-            : stateKind === 'completed' ? CHECK_ICON : WAIT_ICON
-          state.title = stateKind === 'running' ? '正在运行' : stateKind === 'completed' ? '最近一轮已完成' : '最近一轮中断或失败'
-
-          const title = document.createElement('span')
-          title.className = 'sessions-title'
-          title.textContent = session.title || session.id.slice(0, 8)
-
-          const titleRow = document.createElement('span')
-          titleRow.className = 'sessions-title-row'
-          titleRow.append(state, title)
-
-          const meta = document.createElement('span')
-          meta.className = 'sessions-meta'
-          // 轮数缺失（主进程产物比 UI 插件旧）时宁可不显示，也不要露出 undefined。
-          const turns = session.turnCount
-          meta.textContent = [
-            formatTime(session.updatedAt),
-            typeof turns === 'number' && turns > 0 ? `${turns} 轮` : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')
-
-          button.append(titleRow, meta)
-          button.addEventListener('click', () => {
-            current = session.id
-            highlight(rows)
-            context.events.emit('session/open', { id: session.id })
-          })
-
-          const remove = document.createElement('button')
-          remove.type = 'button'
-          remove.className = 'sessions-delete'
-          remove.title = '删除会话'
-          remove.innerHTML = TRASH_ICON
-          remove.addEventListener('click', (event) => {
-            event.stopPropagation()
-            void removeSession(session)
-          })
-
-          row.append(button, remove)
+        // 内容没变的行直接复用节点：滚动位置、hover 和运行中图标的动画都不会被打断。
+        const desired = sessions.map((session) => {
+          const signature = [
+            session.status ?? '',
+            session.title ?? '',
+            session.updatedAt ?? '',
+            session.turnCount ?? '',
+            session.unreadCount ?? 0,
+          ].join('|')
+          const cached = rows.get(session.id)
+          if (cached && cached.dataset.signature === signature) return cached
+          const row = createRow(session, signature)
+          rows.set(session.id, row)
           return row
         })
 
-        list.append(...rows)
-        highlight(rows)
+        const keep = new Set(sessions.map((session) => session.id))
+        for (const id of [...rows.keys()]) {
+          if (!keep.has(id)) rows.delete(id)
+        }
+
+        const scrollTop = list.scrollTop
+        for (let index = 0; index < desired.length; index += 1) {
+          const target = desired[index]
+          if (target && list.children[index] !== target) {
+            list.insertBefore(target, list.children[index] ?? null)
+          }
+        }
+        while (list.children.length > desired.length) list.lastElementChild?.remove()
+        if (list.scrollTop !== scrollTop) list.scrollTop = scrollTop
+        highlight(desired)
       }
 
       const renderSearchHits = (hits: UiSessionSearchHit[]): void => {
@@ -304,6 +401,7 @@ const plugin: UiPluginDefinition = {
           const result = await bridge.searchSessions(query, scope)
           if (disposed || revision !== searchRevision) return
           list.replaceChildren()
+          rows.clear()
           renderSearchHits(result.results)
           status.textContent = result.total === 0
             ? '没有找到相关对话'
@@ -314,7 +412,7 @@ const plugin: UiPluginDefinition = {
         }
       }
 
-      const load = async (): Promise<void> => {
+      const load = async (silent = false): Promise<void> => {
         const query = input.value.trim()
         if (query) {
           await searchSessions(query)
@@ -325,15 +423,25 @@ const plugin: UiPluginDefinition = {
           status.textContent = '浏览器预览模式：未连接内核'
           return
         }
-        status.textContent = '读取中…'
+        // 两次刷新可能重叠：只认最后一次，旧结果晚到不能把列表顶回去。
+        const revision = ++listRevision
+        if (!silent) status.textContent = '读取中…'
         try {
           const sessions = await bridge.listSessions()
-          if (disposed) return
+          if (disposed || revision !== listRevision) return
           render(sessions)
         } catch (error) {
           if (disposed) return
           status.textContent = `读取失败: ${error instanceof Error ? error.message : String(error)}`
         }
+      }
+
+      const scheduleRefresh = (): void => {
+        if (disposed || refreshTimer !== undefined) return
+        refreshTimer = setTimeout(() => {
+          refreshTimer = undefined
+          if (!disposed) void load(true)
+        }, 250)
       }
 
       const removeSession = async (session: UiSessionSummary): Promise<void> => {
@@ -353,12 +461,13 @@ const plugin: UiPluginDefinition = {
         }
       }
 
-      // 聊天面板每轮结束 / 打开会话都会回报一次：列表据此高亮并刷新状态图标。
+      // 聊天面板每轮结束 / 打开会话都会回报一次：高亮立刻生效，数据刷新走去抖，
+      // 避免每轮结束都整表重读、把正在看的列表顶动。
       const offOpened = context.events.on('session/opened', (payload) => {
         const id = (payload as { id?: string } | undefined)?.id
         current = typeof id === 'string' ? id : null
         highlight([...list.children] as HTMLElement[])
-        void load()
+        scheduleRefresh()
       })
 
       // 会话属于工作目录：切换文件夹后列表整体重读。
@@ -368,7 +477,9 @@ const plugin: UiPluginDefinition = {
       })
 
       // 运行状态由服务端统一推送：手机发起、桌面发起、取消和完成都同步刷新。
-      const offState = bridge?.onAgentState?.(() => void load())
+      // 并行时会连续收到多条，合并成一次静默刷新。
+      const offState = bridge?.onAgentState?.(() => scheduleRefresh())
+      const offUpdated = bridge?.onSessionUpdated?.(() => scheduleRefresh())
 
       input.addEventListener('input', () => {
         if (searchTimer !== undefined) clearTimeout(searchTimer)
@@ -390,8 +501,10 @@ const plugin: UiPluginDefinition = {
         disposed = true
         searchRevision += 1
         if (searchTimer !== undefined) clearTimeout(searchTimer)
+        if (refreshTimer !== undefined) clearTimeout(refreshTimer)
         offOpened()
         offState?.()
+        offUpdated?.()
         offWorkspace()
         removeStyle()
         mount.replaceChildren()

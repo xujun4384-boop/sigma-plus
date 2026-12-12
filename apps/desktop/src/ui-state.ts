@@ -29,6 +29,10 @@ export interface UiState {
   watchWorkspace: boolean
   /** 上次打开的会话；重启或重开面板时回到这里，手机端不依赖它。 */
   lastSessionId: string | null
+  /** 每个会话最后读到哪里（ISO 时间）；之后结束的回合计入未读。 */
+  sessionReadAt: Record<string, string>
+  /** 未读功能的起点：没有单独阅读记录的会话都以它为准，避免升级时把历史任务算成未读。 */
+  unreadSince: string | null
 }
 
 /** 布局状态的取值只允许基元，避免存进无法序列化的结构。 */
@@ -47,6 +51,8 @@ const DEFAULT_STATE: UiState = {
   layoutState: {},
   watchWorkspace: false,
   lastSessionId: null,
+  sessionReadAt: {},
+  unreadSince: null,
 }
 
 function workspaceKey(root: string): string {
@@ -83,6 +89,10 @@ export class UiStateStore {
         watchWorkspace: parsed.watchWorkspace === true,
         lastSessionId: typeof parsed.lastSessionId === 'string' && parsed.lastSessionId !== ''
           ? parsed.lastSessionId
+          : null,
+        sessionReadAt: sanitizeReadAt(parsed.sessionReadAt),
+        unreadSince: typeof parsed.unreadSince === 'string' && parsed.unreadSince !== ''
+          ? parsed.unreadSince
           : null,
         llmSelection: selection
           && typeof selection.provider === 'string'
@@ -187,6 +197,31 @@ export class UiStateStore {
     await this.#save()
   }
 
+  /** 某个会话最后读到哪里；没有记录表示这次升级之前就存在，按已读处理。 */
+  sessionReadAt(id: string): string | undefined {
+    return this.#state.sessionReadAt[id]
+  }
+
+  /**
+   * 标记某个会话已读到 at（默认现在）。
+   * 同一轮会从两条事件路径各来一次：传入事件时间时，重复调用自然被跳过。
+   */
+  async markSessionRead(id: string, at = new Date().toISOString()): Promise<void> {
+    const last = this.#state.sessionReadAt[id]
+    if (last && last >= at) return
+    this.#state.sessionReadAt[id] = at
+    await this.#save()
+  }
+
+  /** 首次见到的历史会话用「未读起点」兜底：此刻之后完成的回合计入未读。 */
+  async ensureUnreadSince(): Promise<string> {
+    if (this.#state.unreadSince) return this.#state.unreadSince
+    const now = new Date().toISOString()
+    this.#state.unreadSince = now
+    await this.#save()
+    return now
+  }
+
   async #save(): Promise<void> {
     await mkdir(dirname(this.#file), { recursive: true })
     await writeFile(this.#file, `${JSON.stringify(this.#state, null, 2)}\n`, 'utf8')
@@ -209,6 +244,18 @@ function sanitizeReasoning(value: unknown): Record<string, string> {
     if (typeof effort !== 'string') continue
     if (key.length === 0 || key.length > MAX_LAYOUT_VALUE_LENGTH) continue
     output[key] = effort
+  }
+  return output
+}
+
+/** 阅读位置只认字符串；键是会话 id，值是可比较的 ISO 时间。 */
+function sanitizeReadAt(value: unknown): Record<string, string> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return {}
+  const output: Record<string, string> = {}
+  for (const [id, at] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof at !== 'string' || at.length === 0 || at.length > MAX_LAYOUT_VALUE_LENGTH) continue
+    if (id.length === 0 || id.length > MAX_LAYOUT_VALUE_LENGTH) continue
+    output[id] = at
   }
   return output
 }

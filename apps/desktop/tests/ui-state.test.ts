@@ -22,6 +22,8 @@ test('UI 状态持久化启停与活动布局', async () => {
     layoutState: {},
     watchWorkspace: false,
     lastSessionId: null,
+    sessionReadAt: {},
+    unreadSince: null,
   })
   assert.equal(store.isEnabled('ui-chat'), true)
 
@@ -110,4 +112,30 @@ test('布局状态按布局 id 保存，重启后仍能恢复上次拖动的宽�
   const afterBad = new UiStateStore(file)
   await afterBad.load()
   assert.deepEqual(afterBad.layoutState('layout-default'), { files: 240 })
+})
+
+test('会话阅读位置跨重启保留，未读起点只初始化一次', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sigma-read-state-'))
+  const file = join(dir, 'ui-state.json')
+
+  const store = new UiStateStore(file)
+  await store.load()
+  assert.equal(store.sessionReadAt('session-a'), undefined)
+
+  const since = await store.ensureUnreadSince()
+  assert.ok(since)
+  // 未读起点只定一次：之后新建的自动化会话都能以它为基准累计。
+  assert.equal(await store.ensureUnreadSince(), since)
+
+  await store.markSessionRead('session-a', '2026-01-02T00:00:00.000Z')
+  assert.equal(store.sessionReadAt('session-a'), '2026-01-02T00:00:00.000Z')
+
+  // 同一轮会从两条事件路径各标记一次：旧时间不能把阅读位置退回去。
+  await store.markSessionRead('session-a', '2026-01-01T12:00:00.000Z')
+  assert.equal(store.sessionReadAt('session-a'), '2026-01-02T00:00:00.000Z')
+
+  const reloaded = new UiStateStore(file)
+  const state = await reloaded.load()
+  assert.equal(state.unreadSince, since)
+  assert.equal(reloaded.sessionReadAt('session-a'), '2026-01-02T00:00:00.000Z')
 })

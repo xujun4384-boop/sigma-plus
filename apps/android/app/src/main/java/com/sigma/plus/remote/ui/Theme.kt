@@ -1,11 +1,13 @@
 package com.sigma.plus.remote.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 
 /**
@@ -55,9 +57,13 @@ fun SigmaTheme(mode: String = "auto", content: @Composable () -> Unit) {
         "light" -> false
         else -> isSystemInDarkTheme()
     }
+    val colors = if (dark) SigmaDarkColors else SigmaLightColors
     MaterialTheme(
-        colorScheme = if (dark) SigmaDarkColors else SigmaLightColors,
+        colorScheme = colors,
         typography = Typography(),
-        content = content,
-    )
+    ) {
+        // 没有被 Surface / Scaffold 包裹的普通页面也要拿到正确的前景色：
+        // 默认的 LocalContentColor 是黑色，深色主题下这些字会看不见。
+        CompositionLocalProvider(LocalContentColor provides colors.onBackground, content = content)
+    }
 }

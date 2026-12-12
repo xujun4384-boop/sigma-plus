@@ -97,6 +97,17 @@ contextBridge.exposeInMainWorld('sigma', {
     }
   },
 
+  /** 宿主请求打开某个会话（点击任务完成通知时触发）。 */
+  onOpenSession: (listener: (sessionId: string) => void) => {
+    const handler = (_event: unknown, sessionId: unknown): void => {
+      if (typeof sessionId === 'string') listener(sessionId)
+    }
+    ipcRenderer.on('sigma:session:open', handler)
+    return () => {
+      ipcRenderer.removeListener('sigma:session:open', handler)
+    }
+  },
+
   /** 终端会话状态变化（开始 / 转入后台 / 结束）：推送式刷新，前端不再轮询。 */
   onTerminalChanged: (listener: (payload: unknown) => void) => {
     const handler = (_event: unknown, payload: unknown): void => listener(payload)

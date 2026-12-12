@@ -166,11 +166,40 @@ const plugin: UiPluginDefinition = {
         context.events.emit('chat/composer/probe', {})
       }, 0)
 
+      // ── 跟随当前会话 ──
+      // 聊天区广播它当前绑定的 run；切会话时吉祥物重置本轮状态，只反映画面上的那一条。
+      let boundRunId: string | null = null
+      const applyRunBinding = (payload: unknown): void => {
+        const data = payload as { runId?: unknown; active?: unknown; reason?: unknown } | undefined
+        const next = typeof data?.runId === 'string' && data.runId ? data.runId : null
+        const reason = typeof data?.reason === 'string' ? data.reason : ''
+        if (next === boundRunId) return
+        boundRunId = next
+        if (next) {
+          // 切到另一条运行：先收起上个会话的气泡，再清掉工具/流式标志。
+          speech.hide()
+          machine.reset()
+          if (data?.active === true) machine.onTurnStart()
+          return
+        }
+        // 本轮自然结束：保留成功/告警表情，让原有的短暂庆祝走完。
+        if (reason === 'finished') return
+        speech.hide()
+        machine.reset()
+      }
+      const offRunBinding = context.events.on('chat/run/bound', applyRunBinding)
+      const bindingProbeTimer = window.setTimeout(() => {
+        context.events.emit('chat/run/probe', {})
+      }, 0)
+
       // ── 接宿主事件流 ──
-      const off = bindMascotToBridge(context.bridge, machine, activity)
+      // scope 只放行当前绑定 run 的事件：后台会话照常运行，但不驱动表情和气泡。
+      const off = bindMascotToBridge(context.bridge, machine, activity, { runId: () => boundRunId })
 
       return () => {
         window.clearTimeout(probeTimer)
+        window.clearTimeout(bindingProbeTimer)
+        offRunBinding()
         off()
         offReady()
         machine.destroy()

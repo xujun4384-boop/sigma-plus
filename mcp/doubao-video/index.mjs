@@ -23,7 +23,7 @@ import { extname, isAbsolute, join, resolve as resolvePath } from 'node:path'
 
 const SERVER_INFO = { name: 'sigma-doubao-video', version: '0.1.0' }
 const DEFAULT_PROTOCOL = '2024-11-05'
-const DEFAULT_MODEL = 'doubao-seedance-2-0-fast-260128'
+const DEFAULT_MODEL = 'doubao-seedance-2-5-260628'
 const DEFAULT_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3'
 const DEFAULT_RESOLUTION = '720p'
 const DEFAULT_DURATION = 5

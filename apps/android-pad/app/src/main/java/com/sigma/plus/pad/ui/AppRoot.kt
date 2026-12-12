@@ -310,6 +310,8 @@ fun AppRoot(initialLink: String? = null, onPaired: () -> Unit = {}) {
             if (wide) {
                 Row(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                     PadNavigation(tab = tab, onSelect = {
+                        // 回到任务页时顺手拉一次列表：并行跑完的会话的未读数在这里更新。
+                        if (it == HomeTab.Tasks) vm.refreshSessions()
                         tab = it
                         screenName = "Home"
                     })
@@ -360,7 +362,11 @@ fun AppRoot(initialLink: String? = null, onPaired: () -> Unit = {}) {
                                     HomeTab.entries.forEach { item ->
                                         NavigationBarItem(
                                             selected = tab == item,
-                                            onClick = { tab = item },
+                                            // 回到任务页时顺手拉一次列表：并行跑完的会话的未读数在这里更新。
+                                            onClick = {
+                                                if (item == HomeTab.Tasks) vm.refreshSessions()
+                                                tab = item
+                                            },
                                             icon = { Icon(item.icon, contentDescription = null) },
                                             label = { Text(item.label, fontSize = 11.sp) },
                                         )

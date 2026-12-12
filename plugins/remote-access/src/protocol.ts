@@ -147,6 +147,7 @@ export const METHOD = {
   sessionsList: 'sessions.list',
   sessionsRead: 'sessions.read',
   sessionsDelete: 'sessions.delete',
+  sessionsMarkRead: 'sessions.markRead',
   workspaceState: 'workspace.state',
   workspaceSelect: 'workspace.select',
   workspaceAddExtra: 'workspace.addExtra',
@@ -225,6 +226,17 @@ export interface WorkspaceBridge {
   removeExtra(path: string): Promise<WorkspaceInfo>
   listDir(path: string): Promise<FileEntryInfo[]>
   browse(path: string): Promise<BrowseInfo>
+}
+
+/**
+ * 桌面宿主注入的阅读位置：手机端与电脑端共用一份，
+ * 未读数按同一时间基准算，不各自维护。
+ */
+export interface UnreadBridge {
+  readAt(sessionId: string): string | undefined
+  /** 没有单独记录的会话以「未读起点」兜底，升级前的历史不算未读。 */
+  unreadSince(): Promise<string>
+  markRead(sessionId: string, at?: string): Promise<void>
 }
 
 /** 设置页只读快照：技能、MCP 服务、内核工具，全部取自电脑端当前状态。 */

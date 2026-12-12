@@ -112,8 +112,10 @@ const MODEL_SCHEMA: JsonSchema = {
     reasoningParams: {
       type: 'object',
       title: '档位请求参数',
-      hidden: true,
-      additionalProperties: { type: 'object', additionalProperties: true },
+      format: 'reasoning-params',
+      description: '每个思考档位要并入请求体的参数，例如 {"reasoning_effort":"high"} 或 {"thinking":{"type":"disabled"}}；'
+        + '留空则按路由的思考字段回退',
+      additionalProperties: { type: ['object', 'null'], additionalProperties: true },
     },
   },
 }

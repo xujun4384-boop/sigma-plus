@@ -33,6 +33,7 @@ const STYLE = `
 }
 .askuser-head { display: flex; align-items: center; gap: 8px; }
 .askuser-title { flex: 1; margin: 0; font-size: 15px; font-weight: 600; }
+.askuser-session { margin: 0; color: var(--brand-text); font-size: 12px; }
 .askuser-progress { color: var(--text-muted); font-size: 12px; }
 .askuser-cancel {
   height: 24px; padding: 0 10px;
@@ -282,11 +283,18 @@ const plugin: UiPluginDefinition = {
         const barFill = document.createElement('span')
         bar.append(barFill)
 
+        // 并行运行时标明提问来自哪个会话；取不到标题就退回会话 id 前 8 位。
+        const sessionWho = request.sessionTitle || request.sessionId
+        const sessionLine = document.createElement('p')
+        sessionLine.className = 'askuser-session'
+        if (sessionWho) sessionLine.textContent = `会话：${request.sessionTitle ?? sessionWho.slice(0, 8)}`
+        else sessionLine.hidden = true
+
         const body = document.createElement('div')
         body.className = 'askuser-body'
         const foot = document.createElement('div')
         foot.className = 'askuser-foot'
-        card.append(head, bar, body, foot)
+        card.append(head, sessionLine, bar, body, foot)
         root.append(card)
         overlay = root
 

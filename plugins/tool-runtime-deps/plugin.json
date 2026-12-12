@@ -1,0 +1,11 @@
+{
+  "id": "tool-runtime-deps",
+  "name": "共享依赖层",
+  "version": "0.1.0",
+  "kind": "tool",
+  "runtime": "node",
+  "description": "runtime_deps 工具：把体积大的 Node 依赖统一装在 Sigma Plus，再用目录联接接入工作区",
+  "entry": "./src/index.ts",
+  "inject": ["tools", "paths", "prompt"],
+  "permissions": ["service:tools"]
+}

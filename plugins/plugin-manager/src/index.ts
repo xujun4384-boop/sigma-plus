@@ -80,11 +80,12 @@ export function apply(ctx: Context, config: { installRoot?: string }): void {
   const installRoot = config.installRoot ?? join(paths.homeDir, 'plugins')
   const profilePath = join(paths.homeDir, 'profile.json')
 
-  const requireApproval = async (action: string, detail: string): Promise<boolean> => {
+  const requireApproval = async (action: string, detail: string, sessionId?: string): Promise<boolean> => {
     const answer = await approval.request({
       title: `插件管理: ${action}`,
       detail,
       reason: '修改 profile 会影响所有会话，请确认',
+      ...(sessionId ? { sessionId } : {}),
     })
     return answer === 'allowed-once'
   }
@@ -131,7 +132,7 @@ export function apply(ctx: Context, config: { installRoot?: string }): void {
       }
 
       // 写操作需要审批
-      const approved = await requireApproval(action, target)
+      const approved = await requireApproval(action, target, exec.sessionId)
       if (!approved) return { ok: false, content: '用户拒绝了这次插件管理操作' }
 
       const profile = await readProfile(profilePath)

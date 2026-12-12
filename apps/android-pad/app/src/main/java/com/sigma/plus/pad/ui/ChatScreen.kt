@@ -133,7 +133,12 @@ import com.sigma.plus.pad.data.RunSettings
 import com.sigma.plus.pad.data.reasoningLabel
 import com.sigma.plus.pad.data.ToolStatus
 import com.sigma.plus.pad.data.TurnUsage
+import com.sigma.plus.pad.data.toolEntriesOf
+import com.sigma.plus.pad.data.toolKindOf
+import com.sigma.plus.pad.data.toolLabelOf
+import com.sigma.plus.pad.data.toolSummary
 import com.sigma.plus.pad.data.toolTitle
+import com.sigma.plus.pad.data.verb
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -1404,6 +1409,7 @@ private fun TurnBlock(turn: ChatTurn, liveReasoning: String, liveText: String) {
 @Composable
 private fun ProcessSection(turn: ChatTurn, liveReasoning: String) {
     var expanded by remember(turn.key, turn.endedAt) { mutableStateOf(turn.endedAt == null) }
+    val blocks = remember(turn.steps) { buildProcessBlocks(turn.steps) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -1436,15 +1442,18 @@ private fun ProcessSection(turn: ChatTurn, liveReasoning: String) {
                 modifier = Modifier.padding(start = 20.dp, top = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                turn.steps.forEachIndexed { index, step ->
-                    when (step) {
-                        is ChatStep.Reasoning -> ReasoningCard(
-                            text = step.text,
+                blocks.forEachIndexed { index, block ->
+                    when (block) {
+                        is ProcessBlock.Reasoning -> ReasoningCard(
+                            text = block.text,
                             streaming = false,
                             cardKey = "${turn.key}-r$index",
                         )
-                        is ChatStep.Narration -> NarrationRow(step.text)
-                        is ChatStep.Tool -> ToolCard(step.tool)
+                        is ProcessBlock.Narration -> NarrationRow(block.text)
+                        is ProcessBlock.Tools -> ToolGroupBlock(
+                            block = block,
+                            groupKey = "${turn.key}-g$index",
+                        )
                     }
                 }
                 if (liveReasoning.isNotBlank()) {
@@ -1454,6 +1463,107 @@ private fun ProcessSection(turn: ChatTurn, liveReasoning: String) {
                         cardKey = "${turn.key}-live",
                     )
                 }
+            }
+        }
+    }
+}
+
+/** 过程块：连续的工具调用归一组，旁白打断分组，思考并入相邻那一组。 */
+private sealed interface ProcessBlock {
+    data class Reasoning(val text: String) : ProcessBlock
+    data class Narration(val text: String) : ProcessBlock
+    data class Tools(val tools: List<ChatTool>, val reasoning: List<String>) : ProcessBlock
+}
+
+private fun buildProcessBlocks(steps: List<ChatStep>): List<ProcessBlock> {
+    val blocks = mutableListOf<ProcessBlock>()
+    val tools = mutableListOf<ChatTool>()
+    val reasoning = mutableListOf<String>()
+    fun flush() {
+        if (tools.isEmpty() && reasoning.isEmpty()) return
+        blocks += ProcessBlock.Tools(tools.toList(), reasoning.toList())
+        tools.clear()
+        reasoning.clear()
+    }
+    for (step in steps) {
+        when (step) {
+            is ChatStep.Tool -> tools += step.tool
+            is ChatStep.Reasoning -> reasoning += step.text
+            is ChatStep.Narration -> {
+                flush()
+                blocks += ProcessBlock.Narration(step.text)
+            }
+        }
+    }
+    flush()
+    return blocks
+}
+
+/**
+ * 一组工具调用：摘要行照电脑端的口径统计（写入 / 编辑 / 读取按文件去重，其余按次数），
+ * 默认收起，点一下看逐条明细；运行中在摘要下面显示当前这一条在做什么。
+ */
+@Composable
+private fun ToolGroupBlock(block: ProcessBlock.Tools, groupKey: String) {
+    var expanded by remember(groupKey) { mutableStateOf(false) }
+    val running = block.tools.lastOrNull { it.status == ToolStatus.Running }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = toolSummary(block.tools, block.reasoning.size).ifBlank { "处理中…" },
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (running != null) {
+            Row(
+                modifier = Modifier.padding(start = 20.dp, top = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(11.dp),
+                    strokeWidth = 1.6.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "正在${toolKindOf(running.name).verb} ${toolLabelOf(running)}",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier.padding(start = 20.dp, top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                block.reasoning.forEachIndexed { index, text ->
+                    ReasoningCard(
+                        text = text,
+                        streaming = false,
+                        cardKey = "$groupKey-t$index",
+                    )
+                }
+                block.tools.forEach { tool -> ToolRow(tool) }
             }
         }
     }
@@ -1860,9 +1970,11 @@ private fun ReasoningCard(text: String, streaming: Boolean, cardKey: Any) {
     }
 }
 
+/** 分组里的一条工具调用：动作标签 + 名称 + 路径，点开看参数与输出。 */
 @Composable
-private fun ToolCard(tool: ChatTool) {
+private fun ToolRow(tool: ChatTool) {
     var expanded by remember(tool.callId) { mutableStateOf(false) }
+    val entry = remember(tool.name, tool.args) { toolEntriesOf(tool.name, tool.args).firstOrNull() }
     val failed = tool.status == ToolStatus.Failed
     Column(
         modifier = Modifier
@@ -1877,8 +1989,18 @@ private fun ToolCard(tool: ChatTool) {
         ) {
             ToolState(tool.status)
             Spacer(Modifier.width(6.dp))
+            entry?.let {
+                Text(
+                    text = it.type,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.width(38.dp),
+                    maxLines = 1,
+                )
+            }
             Text(
-                text = toolTitle(tool.name),
+                text = entry?.name ?: toolTitle(tool.name),
                 fontSize = 12.5.sp,
                 color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -1890,6 +2012,16 @@ private fun ToolCard(tool: ChatTool) {
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp),
+            )
+        }
+        entry?.detail?.let { detail ->
+            Text(
+                text = detail,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 20.dp),
             )
         }
         if (tool.changes.isNotEmpty()) {

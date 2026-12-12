@@ -8,8 +8,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
@@ -29,6 +32,10 @@ class RemoteRepository(
         const val TAG = "SigmaRemote"
         /** 上传分块：3MB 原始字节，base64 后约 4MB，远低于中转单帧限制。 */
         const val UPLOAD_CHUNK = 3 * 1024 * 1024
+        /** 内存里最多留几份「没在跑、也没在看」的会话现场；其余按需重读。 */
+        const val MAX_IDLE_CHATS = 6
+        /** 记住最近删掉的会话，挡住晚到的历史回包把卡片挂回去。 */
+        const val MAX_DELETED_MEMORY = 50
     }
 
     private val appContext = context.applicationContext
@@ -81,15 +88,30 @@ class RemoteRepository(
     private val _scheduleLoading = MutableStateFlow(false)
     val scheduleLoading: StateFlow<Boolean> = _scheduleLoading.asStateFlow()
 
-    /** 当前会话可下载的产物（电脑端交付的 + 本轮改动里符合类型的）。 */
-    private val _artifacts = MutableStateFlow<List<ArtifactInfo>>(emptyList())
-    val artifacts: StateFlow<List<ArtifactInfo>> = _artifacts.asStateFlow()
+    /** 每个会话可下载的产物（电脑端交付的 + 本轮改动里符合类型的），按会话缓存。 */
+    private val _artifacts = MutableStateFlow<Map<String, List<ArtifactInfo>>>(emptyMap())
 
     private val _artifactDownloads = MutableStateFlow<Map<String, ArtifactDownload>>(emptyMap())
     val artifactDownloads: StateFlow<Map<String, ArtifactDownload>> = _artifactDownloads.asStateFlow()
 
-    private val _chat = MutableStateFlow(ChatState())
-    val chat: StateFlow<ChatState> = _chat.asStateFlow()
+    /**
+     * 对话状态按会话保存，和电脑端 ui-chat 的运行表是同一个思路：
+     * 离开会话页只是解除绑定，正在跑的会话继续在后台收事件、继续算未读。
+     * 还没拿到 sessionId 的新会话用 "draft:<uuid>" 作键，id 一到就补进状态里。
+     */
+    private val _chats = MutableStateFlow<Map<String, ChatState>>(emptyMap())
+
+    /** 当前正在看的会话键；null 表示停在列表上。 */
+    private val _boundKey = MutableStateFlow<String?>(null)
+
+    val chat: StateFlow<ChatState> = combine(_boundKey, _chats) { key, chats ->
+        key?.let { chats[it] } ?: ChatState()
+    }.stateIn(scope, SharingStarted.Eagerly, ChatState())
+
+    val artifacts: StateFlow<List<ArtifactInfo>> =
+        combine(_boundKey, _chats, _artifacts) { key, chats, cache ->
+            key?.let { chats[it]?.sessionId }?.let { cache[it] } ?: emptyList()
+        }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val _activeRuns = MutableStateFlow<List<ActiveRunInfo>>(emptyList())
     val activeRuns: StateFlow<List<ActiveRunInfo>> = _activeRuns.asStateFlow()
@@ -103,9 +125,9 @@ class RemoteRepository(
 
     /** 一次读取只服务一个会话选择；旧回包不得覆盖用户后来打开的会话。 */
     private var openRevision = 0L
-    private var restoringSession = false
-    /** 读取历史期间的实时事件先排队，读完按 seq 回放，避免丢失流式增量。 */
-    private val pendingLive = mutableListOf<JsonObject>()
+
+    /** 最近删掉的会话 id（按删除顺序，超出上限丢最旧的）。 */
+    private val deletedSessions = LinkedHashSet<String>()
 
     private val _approvals = MutableStateFlow<List<ApprovalUi>>(emptyList())
     val approvals: StateFlow<List<ApprovalUi>> = _approvals.asStateFlow()
@@ -243,13 +265,13 @@ class RemoteRepository(
 
     private fun clearHostScopedState() {
         openRevision += 1
-        restoringSession = false
-        pendingLive.clear()
+        synchronized(deletedSessions) { deletedSessions.clear() }
         _models.value = emptyList()
         _selectedModel.value = null
         _runSettings.value = RunSettings(mode = prefs.lastMode)
         _sessions.value = emptyList()
-        _chat.value = ChatState()
+        _chats.value = emptyMap()
+        _boundKey.value = null
         _workspace.value = null
         _settings.value = null
         _usage.value = null
@@ -260,43 +282,111 @@ class RemoteRepository(
         _sessionClosed.value = null
         _error.value = null
         _schedule.value = emptyList()
-        _artifacts.value = emptyList()
+        _artifacts.value = emptyMap()
         _artifactDownloads.value = emptyMap()
         lastConnected = false
     }
 
+    /** 新建一个空白会话页：已有的会话现场原样保留，并行的任务不受影响。 */
     fun newChat() {
         openRevision += 1
-        restoringSession = false
-        pendingLive.clear()
         prefs.lastSessionId = null
-        _chat.value = ChatState()
-        _artifacts.value = emptyList()
-        _artifactDownloads.value = emptyMap()
+        val key = "draft:${UUID.randomUUID()}"
+        _chats.update { it + (key to ChatState()) }
+        _boundKey.value = key
     }
 
+    /**
+     * 返回列表：只解除绑定，不清状态。
+     * 正在跑的会话继续在后台收事件，切回来时直接看到现场，不重新拉一遍历史。
+     */
     fun leaveChat() {
         openRevision += 1
-        restoringSession = false
-        pendingLive.clear()
         prefs.lastSessionId = null
-        _artifacts.value = emptyList()
-        _artifactDownloads.value = emptyMap()
+        _boundKey.value = null
+    }
+
+    // ---- 会话现场：按 sessionId / runId 找到对应的那份状态 ----
+
+    private fun boundChat(): ChatState? = _boundKey.value?.let { _chats.value[it] }
+
+    private fun keyForSession(sessionId: String?): String? = sessionId?.let { id ->
+        _chats.value.entries.firstOrNull { it.value.sessionId == id }?.key
+    }
+
+    private fun keyForRun(runId: String?): String? = runId?.let { id ->
+        _chats.value.entries.firstOrNull { it.value.runId == id }?.key
+    }
+
+    /** 事件归属：先按 runId（新会话还没拿到 id 时唯一可靠），再按 sessionId。 */
+    private fun keyForEvent(runId: String?, sessionId: String?): String? =
+        keyForRun(runId) ?: keyForSession(sessionId)
+
+    private fun updateChat(key: String, transform: (ChatState) -> ChatState) {
+        _chats.update { chats ->
+            val current = chats[key] ?: return@update chats
+            chats + (key to transform(current))
+        }
+    }
+
+    /**
+     * 阅读位置存在电脑端，与桌面共用一份；失败只影响未读数字，不影响本地展示。
+     * 列表里的气泡同时就地清零：平板是双栏常驻列表，等下一次刷新才消失会显得像没生效。
+     */
+    private fun markRead(sessionId: String?) {
+        val id = sessionId ?: return
+        clearUnreadLocally(id)
+        scope.launch {
+            runCatching { client.rpc(Methods.SESSIONS_MARK_READ, buildJsonObject { put("sessionId", id) }) }
+        }
+    }
+
+    private fun clearUnreadLocally(sessionId: String) {
+        _sessions.update { list ->
+            if (list.none { it.id == sessionId && it.unreadCount > 0 }) return@update list
+            list.map { if (it.id == sessionId) it.copy(unreadCount = 0) else it }
+        }
     }
 
     suspend fun deleteSession(id: String) {
-        client.rpc(Methods.SESSIONS_DELETE, buildJsonObject { put("sessionId", id) })
+        // 删除失败往往发生在电脑端一侧（会话运行中 / 文件占用），留痕方便定位。
+        try {
+            client.rpc(Methods.SESSIONS_DELETE, buildJsonObject { put("sessionId", id) })
+        } catch (error: Exception) {
+            Log.w(TAG, "删除会话失败 session=${id.take(8)}: ${error.message}")
+            throw error
+        }
         removeSessionLocally(id)
     }
 
     /** 本机删除与远端广播走同一个收敛入口，避免两套清理逻辑。 */
     private fun removeSessionLocally(id: String) {
+        rememberDeleted(id)
         _sessions.update { list -> list.filterNot { it.id == id } }
         _activeRuns.update { runs -> runs.filterNot { it.sessionId == id } }
-        if (_chat.value.sessionId == id) {
-            newChat()
+        _artifacts.update { it - id }
+        val boundRemoved = _boundKey.value?.let { _chats.value[it]?.sessionId } == id
+        _chats.update { chats -> chats.filterNot { it.value.sessionId == id } }
+        if (boundRemoved) {
+            _boundKey.value = null
             _sessionClosed.value = id
         }
+    }
+
+    /**
+     * 刚删掉的会话：历史读取的回包可能晚于删除到达，
+     * 不记住的话它会被重新写回内存、再被列表兜底逻辑挂回去，看起来就是「删不掉」。
+     */
+    private fun rememberDeleted(id: String) {
+        synchronized(deletedSessions) {
+            deletedSessions.add(id)
+            while (deletedSessions.size > MAX_DELETED_MEMORY) deletedSessions.remove(deletedSessions.first())
+        }
+    }
+
+    private fun isDeleted(id: String?): Boolean {
+        if (id == null) return false
+        return synchronized(deletedSessions) { deletedSessions.contains(id) }
     }
 
     fun selectModel(model: ModelInfo) {
@@ -412,9 +502,8 @@ class RemoteRepository(
         val items = (result as? JsonArray)
             ?.mapNotNull { (it as? JsonObject)?.let(::parseArtifact) }
             ?: return
-        // 回包期间用户可能已经切走，别把上一会话的产物贴到新会话上。
-        if (_chat.value.sessionId != sessionId) return
-        _artifacts.value = items
+        // 清单按会话存：并行跑的几个会话互不覆盖，切回来还在。
+        _artifacts.update { it + (sessionId to items) }
     }
 
     /** 下载并落盘；完成后条目变成「打开」，由界面决定是否拉起系统应用。 */
@@ -476,13 +565,46 @@ class RemoteRepository(
                 },
             )
             val items = (result as? JsonObject)?.arr("items") ?: JsonArray(emptyList())
-            _sessions.value = items.mapNotNull { parseSession(it as? JsonObject ?: return@mapNotNull null) }
+            val parsed = items.mapNotNull { parseSession(it as? JsonObject ?: return@mapNotNull null) }
+            _sessions.value = withLocalSessions(parsed)
+            // 未读排查用：宿主算出来的数字和本地兜底条目要分得清。
+            Log.d(TAG, "sessions=${parsed.size} unread=" + parsed.filter { it.unreadCount > 0 }
+                .joinToString(",") { "${it.id.take(8)}:${it.unreadCount}" }.ifEmpty { "0" })
             refreshActiveRuns()
         } catch (error: Exception) {
             _error.value = error.message ?: "读取会话失败"
         } finally {
             _sessionsLoading.value = false
         }
+    }
+
+    /**
+     * 手机自己开着现场的会话永远留在列表里：宿主列表慢一拍、或按工作区过滤时，
+     * 正在跑的任务也不能从眼前消失。本地补的条目排在前面。
+     */
+    private fun withLocalSessions(remote: List<SessionSummary>): List<SessionSummary> {
+        val known = remote.mapTo(mutableSetOf()) { it.id }
+        val local = _chats.value.values.mapNotNull { chat ->
+            val id = chat.sessionId ?: return@mapNotNull null
+            if (id in known || isDeleted(id)) return@mapNotNull null
+            val last = chat.turns.lastOrNull()
+            if (!chat.running && last == null) return@mapNotNull null
+            SessionSummary(
+                id = id,
+                title = chat.turns.firstOrNull { it.user.isNotBlank() }?.user?.take(40) ?: chat.title,
+                updatedAt = "",
+                turnCount = chat.turns.size,
+                status = when {
+                    chat.running -> SessionStatus.Running
+                    last?.error != null -> SessionStatus.Failed
+                    last?.endedAt != null -> SessionStatus.Completed
+                    else -> SessionStatus.Interrupted
+                },
+                model = null,
+                provider = null,
+            )
+        }
+        return if (local.isEmpty()) remote else local + remote
     }
 
     suspend fun loadModels() {
@@ -505,109 +627,154 @@ class RemoteRepository(
     }
 
     /**
-     * silent = true 用于任务运行中的补读：不清空界面、不覆盖当前 run 与流式文本，
-     * 只在历史到达后把缺失的事件补上，避免运行中整页重绘。
+     * 打开一个会话。已经在内存里的会话直接绑定，不重读、不闪空白；
+     * 第一次打开的会话才读历史。运行中的会话以内存现场为准，历史只做静默补齐。
      */
-    suspend fun openSession(id: String, remember: Boolean = true, silent: Boolean = false) {
+    suspend fun openSession(id: String, remember: Boolean = true) {
+        if (isDeleted(id)) return
         val revision = ++openRevision
-        val previous = _chat.value
-        restoringSession = true
-        pendingLive.clear()
         if (remember) prefs.lastSessionId = id
-        if (!silent || previous.sessionId != id) _chat.value = ChatState(sessionId = id, loading = true)
+        val existingKey = keyForSession(id)
+        if (existingKey != null) {
+            _boundKey.value = existingKey
+            markRead(id)
+            // 运行中：现场就是最新事实，历史覆盖只会把流式内容和运行态弄丢。
+            if (_chats.value[existingKey]?.running != true) readInto(existingKey, id, revision)
+            ensureSessionListed(id)
+            return
+        }
+        val key = id
+        _chats.update { it + (key to ChatState(sessionId = id, loading = true)) }
+        _boundKey.value = key
+        readInto(key, id, revision)
+        pruneChats()
+        ensureSessionListed(id)
+    }
+
+    /**
+     * 会话不在列表里时补拉一次：新建会话的首轮跑起来之后才拿到 id，
+     * 不补读的话平板这种「列表常驻」的界面要等这一轮结束才看得到它。
+     */
+    private fun ensureSessionListed(sessionId: String?) {
+        val id = sessionId ?: return
+        if (_sessions.value.any { it.id == id }) return
+        scope.launch { refreshSessions() }
+    }
+
+    /** 只保留最近用过的几份空闲会话现场；运行中的和当前正在看的永远不丢。 */
+    private fun pruneChats() {
+        val bound = _boundKey.value
+        _chats.update { chats ->
+            val idle = chats.filterValues { !it.running }.keys.filter { it != bound }
+            if (idle.size <= MAX_IDLE_CHATS) return@update chats
+            chats - idle.take(idle.size - MAX_IDLE_CHATS).toSet()
+        }
+    }
+
+    /**
+     * 读一次历史并合并进指定会话。
+     * revision 非空时只在「还是同一个打开请求」时落地；读取失败也绝不覆盖已有现场。
+     */
+    private suspend fun readInto(key: String, id: String, revision: Long?) {
         try {
             val result = client.rpc(
                 Methods.SESSIONS_READ,
                 buildJsonObject { put("sessionId", id) },
             ) as? JsonObject
             val events = result?.arr("events") ?: JsonArray(emptyList())
-            // 即使 active 快照暂时失败，也不能让历史回包抹掉恢复期间的实时状态。
-            val active = runCatching { fetchActiveRuns() }.getOrDefault(emptyList())
-            if (revision != openRevision) return
-            _activeRuns.value = active
-            val restored = parseHistory(id, events)
-            val run = active.firstOrNull { it.sessionId == id }
-            val keepLive = silent && previous.sessionId == id && previous.running
-            _chat.value = when {
-                // 运行中的补读：保留前端的 run 与已收到的流式文本，只补历史缺的部分。
-                keepLive -> restored.copy(
-                    running = true,
-                    runId = previous.runId ?: run?.runId,
-                    streamingText = if (previous.streamingText.isNotBlank()) {
-                        previous.streamingText
-                    } else {
-                        run?.streamingText.orEmpty()
-                    },
-                    streamingReasoning = if (previous.streamingReasoning.isNotBlank()) {
-                        previous.streamingReasoning
-                    } else {
-                        run?.streamingReasoning.orEmpty()
-                    },
-                    lastSeq = maxOf(restored.lastSeq, previous.lastSeq),
+            if (revision != null && revision != openRevision) return
+            // 回包晚于删除：这个会话已经被删掉了，别把现场写回去。
+            if (isDeleted(id)) return
+            refreshActiveRuns()
+            mergeHistory(key, parseHistory(id, events), _activeRuns.value.firstOrNull { it.sessionId == id })
+            refreshArtifacts(id)
+        } catch (error: Exception) {
+            if (revision != null && revision != openRevision) return
+            if (isDeleted(id)) return
+            _chats.update { chats ->
+                val current = chats[key]
+                // 已经有现场（尤其是运行中）时，一次读取失败不能把内容清掉。
+                if (current != null && (current.turns.isNotEmpty() || current.running)) {
+                    chats
+                } else {
+                    chats + (
+                        key to ChatState(
+                            sessionId = id,
+                            loading = false,
+                            error = error.message ?: "读取会话失败",
+                        )
+                        )
+                }
+            }
+        }
+    }
+
+    /** 历史与现场合并：运行中保留现场（它已经包含最新增量），否则以历史为准并接上运行快照。 */
+    private fun mergeHistory(key: String, restored: ChatState, run: ActiveRunInfo?) {
+        if (isDeleted(restored.sessionId)) {
+            _chats.update { it - key }
+            return
+        }
+        _chats.update { chats ->
+            val current = chats[key]
+            val merged = when {
+                current == null -> restored
+                current.running -> current.copy(
+                    title = if (restored.title.isNotBlank()) restored.title else current.title,
+                    lastSeq = maxOf(current.lastSeq, restored.lastSeq),
                 )
                 run != null -> restored.copy(
                     running = true,
                     runId = run.runId,
                     streamingText = run.streamingText,
                     streamingReasoning = run.streamingReasoning,
+                    lastSeq = maxOf(current.lastSeq, restored.lastSeq),
                 )
-                else -> restored
+                else -> restored.copy(lastSeq = maxOf(current.lastSeq, restored.lastSeq))
             }
-            if (revision == openRevision) refreshArtifacts(id)
-        } catch (error: Exception) {
-            if (revision != openRevision) return
-            if (!silent) {
-                _chat.value = ChatState(sessionId = id, loading = false, error = error.message ?: "读取会话失败")
-            }
-        } finally {
-            if (revision == openRevision) {
-                restoringSession = false
-                // 读取期间收到的实时事件按 seq 回放；历史已包含的会被去重跳过。
-                val buffered = pendingLive.toList()
-                pendingLive.clear()
-                Log.d(TAG, "flush buffered=${buffered.size} chat=${_chat.value.runId}/${_chat.value.sessionId}")
-                for (event in buffered) handleAgentEvent(event)
-            }
+            chats + (key to merged)
         }
     }
 
-    /** 只刷新活动运行快照；恢复交给 openSession，运行中不在这里整页重读。 */
+    /** 只刷新活动运行快照；会话内容由事件流维护，不在这里整页重读。 */
     suspend fun refreshActiveRuns() {
-        _activeRuns.value = runCatching { fetchActiveRuns() }.getOrDefault(emptyList())
+        // 拿不到就保留上一份：空列表会把列表里的运行标识全部抹掉。
+        _activeRuns.value = runCatching { fetchActiveRuns() }.getOrNull() ?: return
     }
 
     /**
-     * 重连后对齐「本地这一轮还在跑」的状态：电脑端可能已经重启（例如热重启），
-     * 原来的 run 早就不在了。不清理的话手机会一直转圈，发送也会被 running 直接挡掉。
+     * 重连后对齐每个会话的运行态：电脑端可能已经重启（例如热重启），
+     * 原来的 run 早就不在了。不清理的话手机会一直转圈。
      */
     private suspend fun reconcileRunningState() {
-        val chat = _chat.value
-        if (!chat.running) return
         val runs = runCatching { fetchActiveRuns() }.getOrNull() ?: return
         _activeRuns.value = runs
-        val alive = runs.any { run ->
-            (chat.runId != null && run.runId == chat.runId) ||
-            (!chat.sessionId.isNullOrBlank() && run.sessionId == chat.sessionId)
+        for ((key, chat) in _chats.value.filterValues { it.running }) {
+            val alive = runs.any { run ->
+                (chat.runId != null && run.runId == chat.runId) ||
+                (!chat.sessionId.isNullOrBlank() && run.sessionId == chat.sessionId)
+            }
+            if (alive) continue
+            settleRun(key, chat.runId)
         }
-        if (alive) return
-        clearLocalRun(chat.runId)
     }
 
     /** 电脑端已经没有这个 run：收起本地运行态，并按需补读一次历史（不整页重绘）。 */
-    private suspend fun clearLocalRun(runId: String?) {
-        val chat = _chat.value
+    private suspend fun settleRun(key: String, runId: String?) {
+        val chat = _chats.value[key] ?: return
         if (runId != null && chat.runId != null && chat.runId != runId) return
-        val sessionId = chat.sessionId
-        _chat.update {
-            it.copy(
-                running = false,
-                runId = null,
-                loading = false,
-                streamingText = "",
-                streamingReasoning = "",
-            )
+        _chats.update { chats ->
+            chats + (
+                key to chat.copy(
+                    running = false,
+                    runId = null,
+                    loading = false,
+                    streamingText = "",
+                    streamingReasoning = "",
+                )
+                )
         }
-        if (!sessionId.isNullOrBlank()) openSession(sessionId, remember = false, silent = true)
+        chat.sessionId?.let { readInto(key, it, null) }
     }
 
     private suspend fun fetchActiveRuns(): List<ActiveRunInfo> =
@@ -706,14 +873,16 @@ class RemoteRepository(
         }
     }
 
+    /** 在「当前正在看的会话」里发一轮；别的会话在跑不影响这里（互斥由电脑端按会话判定）。 */
     fun send(prompt: String, images: List<RemoteImage> = emptyList()) {
         val text = prompt.trim()
         if (text.isEmpty()) return
-        val current = _chat.value
+        val key = _boundKey.value ?: return
+        val current = _chats.value[key] ?: return
         if (current.running) return
         val runId = UUID.randomUUID().toString()
         val settings = _runSettings.value
-        _chat.update {
+        updateChat(key) {
             it.copy(
                 running = true,
                 runId = runId,
@@ -749,8 +918,10 @@ class RemoteRepository(
                 val result = client.rpc(Methods.AGENT_RUN, params) as? JsonObject
                 val sessionId = result?.str("sessionId")
                 val usage = parseUsage(result?.obj("usage"))
-                _chat.update { chat ->
-                    if (chat.runId != runId) return@update chat
+                // 首轮跑起来之后才拿到会话 id：补进状态，列表与产物就能对上。
+                adoptSessionId(key, sessionId)
+                updateChat(key) { chat ->
+                    if (chat.runId != runId) return@updateChat chat
                     val withSession = chat.copy(sessionId = chat.sessionId ?: sessionId)
                     withSession.sessionId?.let { prefs.lastSessionId = it }
                     // RPC 回复可能先于 turn/end：补 usage，但不提前结束服务端仍活动的 run。
@@ -765,8 +936,8 @@ class RemoteRepository(
                 // 会话 id 到这一步才确定，补拉一次产物（含本轮改动兜底）。
                 sessionId?.let { refreshArtifacts(it) }
             } catch (error: Exception) {
-                _chat.update { chat ->
-                    if (chat.runId != runId) return@update chat
+                updateChat(key) { chat ->
+                    if (chat.runId != runId) return@updateChat chat
                     closeTurn(chat, System.currentTimeMillis(), null).copy(
                         runId = null,
                         error = error.message ?: "发送失败",
@@ -774,6 +945,35 @@ class RemoteRepository(
                 }
             }
         }
+    }
+
+    /** 新会话的首轮结束时才拿到 id：补上它，别让同一条对话分裂成两条。 */
+    private fun adoptSessionId(key: String, sessionId: String?) {
+        if (sessionId.isNullOrBlank()) return
+        val chat = _chats.value[key] ?: return
+        if (chat.sessionId != null) return
+        // 已经有别的键记着这个会话（例如从列表点进来过）：合并到那个键上，避免两份现场。
+        val existing = keyForSession(sessionId)
+        if (existing != null && existing != key) {
+            _chats.update { chats ->
+                val target = chats[existing] ?: return@update chats
+                val merged = if (target.turns.isEmpty()) target.copy(
+                    turns = chat.turns,
+                    title = chat.title,
+                    streamingText = chat.streamingText,
+                    streamingReasoning = chat.streamingReasoning,
+                    running = chat.running,
+                    runId = chat.runId,
+                    lastSeq = maxOf(target.lastSeq, chat.lastSeq),
+                ) else {
+                    target
+                }
+                chats - key + (existing to merged)
+            }
+            if (_boundKey.value == key) _boundKey.value = existing
+            return
+        }
+        updateChat(key) { it.copy(sessionId = sessionId) }
     }
 
     /**
@@ -814,7 +1014,8 @@ class RemoteRepository(
         withContext(Dispatchers.IO) { readAttachmentBytes(appContext, attachment) }
 
     fun cancel() {
-        val runId = _chat.value.runId ?: return
+        val key = _boundKey.value ?: return
+        val runId = _chats.value[key]?.runId ?: return
         // 服务端状态是最终事实：能取消就等 turn/end；取消不了说明这个 run 已经不在了
         // （例如电脑端重启过），本地必须收尾，否则会一直转圈。
         scope.launch {
@@ -824,7 +1025,7 @@ class RemoteRepository(
                     buildJsonObject { put("runId", runId) },
                 ) as? JsonObject)?.bool("cancelled") == true
             }.getOrDefault(false)
-            if (!cancelled) clearLocalRun(runId)
+            if (!cancelled) settleRun(key, runId)
         }
     }
 
@@ -880,6 +1081,7 @@ class RemoteRepository(
             updatedAtLabel = obj.str("updatedAtLabel")?.takeIf { it.isNotBlank() },
             turnCount = turnCount,
             status = parseSessionStatus(obj.str("status")),
+            unreadCount = obj.int("unreadCount") ?: 0,
             model = obj.str("model"),
             provider = obj.str("provider"),
         )
@@ -909,7 +1111,7 @@ class RemoteRepository(
         val topic = obj.str("topic") ?: return
         val payload = obj.obj("payload") ?: return
         when (topic) {
-            "agent/event" -> if (restoringSession) pendingLive.add(payload) else handleAgentEvent(payload)
+            "agent/event" -> handleAgentEvent(payload)
             "agent/delta" -> handleDelta(payload)
             "agent/state" -> handleRunState(payload)
             "approval/request" -> {
@@ -946,60 +1148,67 @@ class RemoteRepository(
             }
             "artifact/delivered" -> {
                 val item = parseArtifact(payload) ?: return
-                val sessionId = payload.str("sessionId")
-                // 新会话首轮开始时会话 id 还没回到手机上，此时只认「正在运行」的那一轮。
-                val current = _chat.value
-                val mine = sessionId != null && sessionId == current.sessionId
-                val pending = current.sessionId == null && current.running
-                if (!mine && !pending) return
-                // 同一文件重复交付只保留一条，最新的排在最前面。
-                _artifacts.update { list -> listOf(item) + list.filterNot { it.id == item.id } }
+                // 产物按会话归档：并行的几个会话各自收自己的，互不覆盖。
+                // 新会话首轮还没拿到 id 时先丢掉，等 id 落定后 refreshArtifacts 会补拉。
+                val sessionId = payload.str("sessionId") ?: boundChat()?.sessionId ?: return
+                _artifacts.update { cache ->
+                    val list = cache[sessionId].orEmpty()
+                    // 同一文件重复交付只保留一条，最新的排在最前面。
+                    cache + (sessionId to (listOf(item) + list.filterNot { it.id == item.id }))
+                }
             }
         }
     }
 
     private fun handleRunState(payload: JsonObject) {
         _activeRuns.value = parseActiveRuns(payload.arr("runs"))
-        if (payload.bool("active") == true) return
-        val chat = _chat.value
+        if (payload.bool("active") == true) {
+            // 别的端新建的会话开始跑了：列表里没有就补拉一次，别等它结束才出现。
+            ensureSessionListed(payload.str("sessionId"))
+            return
+        }
         val eventRun = payload.str("runId")
-        val sessionId = payload.str("sessionId") ?: chat.sessionId
+        val sessionId = payload.str("sessionId")
         scope.launch {
-            // turn/end 正常到达时已经收尾；这里只兜底漏收（断线、进程重启），避免整页重读。
-            if (chat.running && sessionId != null && sessionId == chat.sessionId &&
-                (eventRun == null || chat.runId == eventRun)
-            ) {
-                openSession(sessionId, remember = false, silent = true)
+            // turn/end 正常到达时已经收尾；这里只兜底漏收（断线、进程重启），不整页重读。
+            val key = keyForEvent(eventRun, sessionId)
+            if (key != null) {
+                val chat = _chats.value[key]
+                if (chat?.running == true && (eventRun == null || chat.runId == eventRun)) {
+                    settleRun(key, chat.runId)
+                }
             }
-            // 列表状态要跟着变：运行中 → 绿勾 / 中断。
+            // 列表状态要跟着变：运行中 → 绿勾 / 中断，未读数也一起更新。
             refreshSessions()
             // 定时任务等后台跑完的会话不会走 send()，在这里补拉产物。
-            _chat.value.sessionId?.let { refreshArtifacts(it) }
+            sessionId?.let { refreshArtifacts(it) }
         }
     }
 
+    /** 实时事件按 runId / sessionId 认领到所属会话：与「当前在看哪个」无关。 */
     private fun handleAgentEvent(payload: JsonObject) {
         val event = payload.obj("event") ?: return
         val eventRun = payload.str("runId") ?: return
         val eventSession = event.str("sessionId") ?: payload.str("sessionId")
-        val current = _chat.value
         if (eventSession != null) {
             _activeRuns.update { runs ->
-                runs.filterNot { it.runId == eventRun } + ActiveRunInfo(eventRun, eventSession, payload.str("origin"))
+                // 这条 run 已经在快照里时保留原条目：事件本身不带流式正文。
+                if (runs.any { it.runId == eventRun }) runs
+                else runs + ActiveRunInfo(eventRun, eventSession, payload.str("origin"))
             }
         }
-        val sameRun = current.runId != null && current.runId == eventRun
-        val sameSession = current.sessionId != null && eventSession != null && current.sessionId == eventSession
-        if (!sameRun && !sameSession) {
-            Log.d(TAG, "skip ${event.str("type")} run=$eventRun session=$eventSession chat=${current.runId}/${current.sessionId}")
-            return
-        }
+        val key = keyForEvent(eventRun, eventSession) ?: return
+        val current = _chats.value[key] ?: return
         val seq = event.long("seq") ?: 0L
         if (seq <= current.lastSeq) return
-        _chat.update { chat ->
-            if (chat.sessionId != null && eventSession != null && chat.sessionId != eventSession) return@update chat
+        updateChat(key) { chat ->
+            if (chat.sessionId != null && eventSession != null && chat.sessionId != eventSession) return@updateChat chat
             applyEvent(chat.copy(runId = eventRun, running = true), event)
         }
+        // 新会话的第一个事件带回 sessionId：列表里要立刻出现，不等这一轮跑完。
+        if (current.sessionId == null && eventSession != null) ensureSessionListed(eventSession)
+        // 正在看的会话每收尾一轮就把阅读位置推上去，未读气泡不会为「眼前这一轮」亮起。
+        if (event.str("type") == "turn/end" && key == _boundKey.value) markRead(eventSession)
     }
 
     /** 历史回放与实时推送共用同一套事件解释，避免两处逻辑漂移。 */
@@ -1307,12 +1516,14 @@ class RemoteRepository(
         val delta = payload.obj("delta") ?: return
         val kind = delta.str("kind") ?: return
         val text = delta.str("text") ?: return
-        _chat.update { chat ->
-            // 服务端对同一会话有互斥锁：会话相同即可认领这批流，不必等事件先建立 runId。
-            val sameRun = chat.runId != null && chat.runId == eventRun
-            val sameSession = chat.sessionId != null && eventSession != null && chat.sessionId == eventSession
-            if (!sameRun && !sameSession) return@update chat
-            val base = if (chat.runId == null) chat.copy(runId = eventRun, running = true) else chat
+        // 并行跑的几个会话各自把增量写进自己的现场，不依赖「当前在看哪个」。
+        val key = keyForEvent(eventRun, eventSession) ?: return
+        updateChat(key) { chat ->
+            val base = if (chat.runId == null) {
+                chat.copy(runId = eventRun, running = true, sessionId = chat.sessionId ?: eventSession)
+            } else {
+                chat
+            }
             when (kind) {
                 "text" -> base.copy(streamingText = base.streamingText + text)
                 "reasoning" -> base.copy(streamingReasoning = base.streamingReasoning + text)

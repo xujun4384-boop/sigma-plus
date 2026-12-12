@@ -1,13 +1,14 @@
 package com.sigma.plus.pad.ui
 
-import android.graphics.Color as AndroidColor
 import android.text.method.LinkMovementMethod
 import android.util.TypedValue
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import io.noties.markwon.Markwon
@@ -27,7 +28,8 @@ import io.noties.markwon.linkify.LinkifyPlugin
 fun MarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
-    textColor: Int = AndroidColor.rgb(26, 26, 26),
+    /** 默认跟随主题：写死浅色主题的深灰会让深色模式下的正文和标题看不见。 */
+    textColor: Int = MaterialTheme.colorScheme.onSurface.toArgb(),
     textSizeSp: Float = 14f,
 ) {
     val context = LocalContext.current

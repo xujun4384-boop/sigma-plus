@@ -84,6 +84,10 @@ export interface UiApprovalRequest {
   title: string
   detail?: string
   reason?: string
+  /** 发起审批的会话；并行时界面据此标注来源。 */
+  sessionId?: string
+  /** 会话标题（首条用户消息的截断），由宿主补齐。 */
+  sessionTitle?: string
 }
 
 export interface UiApprovalBridge {
@@ -126,6 +130,8 @@ export interface UiQuestionRequest {
   sessionId: string
   questions: UiQuestionItem[]
   createdAt: string
+  /** 会话标题（首条用户消息的截断），由宿主补齐；并行时用于区分来源。 */
+  sessionTitle?: string
   /** 工具调用 id：界面据此把问题挂回工具卡片。 */
   callId?: string
   /** 限时提问的截止时间；超时后问题仍可回答。 */
@@ -205,6 +211,8 @@ export interface UiSessionSummary {
   title?: string
   /** 最新一轮的收尾状态：正常完成 / 中断 / 失败。 */
   status?: 'running' | 'completed' | 'interrupted' | 'failed'
+  /** 未读回复数：上次看过之后该会话又完成了多少轮回答；0 表示没有未读。 */
+  unreadCount?: number
 }
 
 export interface UiActiveRun {
@@ -231,6 +239,8 @@ export interface UiSessionDetail {
   cwd?: string
   isCurrentWorkspace?: boolean
   messages: UiSessionMessage[]
+  /** 最后一轮以失败收尾时的错误信息：打开会话时补一行提示，避免只看到列表灰点。 */
+  lastError?: { message: string; at?: string }
 }
 
 export type UiSessionSearchScope = 'workspace' | 'global'
@@ -426,6 +436,8 @@ export interface UiHostBridge {
   onKernelChange?(listener: () => void): UiCleanup
   /** 会话被宿主追加了新回合（如迟到回答）：界面据此重读该会话。 */
   onSessionUpdated?(listener: (payload: { id: string }) => void): UiCleanup
+  /** 宿主请求打开某个会话（例如点击系统通知）：界面据此切换到对应对话。 */
+  onOpenSession?(listener: (sessionId: string) => void): UiCleanup
   /** 终端会话状态变化：界面据此增量刷新运行中终端，不再轮询。 */
   onTerminalChanged?(listener: (payload: UiTerminalChange) => void): UiCleanup
   /** 命令审批：需要用户确认时推送。 */
@@ -449,7 +461,7 @@ export interface UiJsonSchema {
   type?: string | string[]
   title?: string
   description?: string
-  /** 表单渲染提示（不影响校验）：reasoning-efforts / reasoning-level。 */
+  /** 表单渲染提示（不影响校验）：reasoning-efforts / reasoning-level / reasoning-params。 */
   format?: string
   /** 表单不展示该字段，但数据原样保留并参与校验。 */
   hidden?: boolean
