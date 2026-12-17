@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Context, JsonSchema } from '@sigma-plus/core'
+import { isSelfWorkspaceTagged, pathsOverlap, type Context, type JsonSchema, type KernelPaths } from '@sigma-plus/core'
 
 /** 一次 shell 调用的受限包装输入：完整的 shell 与参数由调用方给出。 */
 export interface ShellSandboxRequest {
@@ -95,6 +95,7 @@ export function buildShellSandboxPlan(
  */
 export async function apply(ctx: Context, config: SandboxConfig): Promise<void> {
   const mode: SandboxMode = config.mode ?? 'workspace-write'
+  const paths = ctx.require<KernelPaths>('paths')
   // 临时写目录必须与工作区分离，否则会把工作区权限带进临时目录。
   const tempRoot = join(tmpdir(), 'sigma-plus-sandbox')
   await mkdir(tempRoot, { recursive: true })
@@ -111,6 +112,11 @@ export async function apply(ctx: Context, config: SandboxConfig): Promise<void> 
         request.cwd,
         ...(workspace?.extras() ?? []),
       ].filter(Boolean))]
+      // 工作区进入带标签的自身目录时，沙箱自动退出：直接按普通 shell 执行，
+      // 避免给自身目录（及其中 Electron 可执行文件）写入 Low 标签和 ACL。
+      if (isSelfWorkspaceTagged(paths.projectRoot) && writable.some((dir) => pathsOverlap(dir, paths.projectRoot))) {
+        return { command: request.shellPath, args: [...request.args] }
+      }
       const plan = buildShellSandboxPlan(mode, writable, request, tempRoot)
       return {
         ...plan,

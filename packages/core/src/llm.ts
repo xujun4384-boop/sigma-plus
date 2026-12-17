@@ -198,6 +198,8 @@ export interface LlmModelInfo {
   /** 上下文窗口（提示 + 输出）。 */
   contextWindow?: number
   maxOutputTokens?: number
+  /** 仅用于界面展示的计费倍率（例如 0.3 显示为 ×0.3，0 表示免费）。 */
+  displayMultiplier?: number
   inputModalities?: readonly LlmModality[]
   /** 可用思考档位 id，由 provider 定义（off/low/high/max…）。 */
   reasoningEfforts?: readonly string[]

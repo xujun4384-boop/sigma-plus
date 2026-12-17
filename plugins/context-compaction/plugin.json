@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "kind": "agent",
   "runtime": "node",
-  "description": "超出预算时把历史折叠成摘要，保留最近若干条消息",
+  "description": "超出预算时把历史折叠成结构化 checkpoint：先剪工具结果，再摘要压缩；支持 /compact 手动触发",
   "entry": "./src/index.ts",
-  "inject": ["llm", "loop-hooks"]
+  "inject": ["llm", "loop-hooks", "rpc", "session"],
+  "permissions": ["rpc:context-compaction:*", "service:session"]
 }

@@ -65,6 +65,8 @@ export interface KernelPluginInfo {
   description: string
   enabled: boolean
   locked: boolean
+  /** 当前工作区带自身目录标签时隐藏并锁定该插件。 */
+  selfWorkspaceLock?: boolean
   status: PluginStatus
   config: Record<string, unknown>
   configSchema?: JsonSchema
@@ -249,6 +251,7 @@ export class Kernel {
       description: state.manifest.description ?? '',
       enabled: state.entry.enabled !== false,
       locked: state.manifest.locked === true,
+      ...(state.manifest.selfWorkspaceLock === true ? { selfWorkspaceLock: true } : {}),
       status: state.status,
       config: { ...state.config },
       ...(state.configSchema ? { configSchema: state.configSchema } : {}),

@@ -7,6 +7,7 @@ import {
   contentToolCalls,
   errorMessage,
   orderToolBatches,
+  estimateRequestTokens,
   replayMessages,
   validateToolArguments,
   type Agent,
@@ -216,6 +217,15 @@ export class AgentLoop implements Agent {
       }
 
       // 压缩：插件在超预算时折叠历史；结果写进日志，回放能重建同样的列表。
+      // 起点/终点事件让界面能把压缩显示成一次可展开的过程（与工具调用同一形态）：
+      // compaction/start 在真正耗时之前落盘，compaction/end 一定成对出现。
+      const compactionStartedAt = Date.now()
+      await emit(SESSION_EVENT.compactionStart, {
+        turn,
+        estimatedTokens: estimateRequestTokens(messages, availableTools()),
+        ...(modelInfo.model.contextWindow ? { contextWindow: modelInfo.model.contextWindow } : {}),
+      })
+      let compactionEnd: Record<string, unknown> = { turn, compacted: false }
       try {
         const compaction = await this.#settings.hooks.applyCompaction({
           sessionId: session.id,
@@ -229,7 +239,9 @@ export class AgentLoop implements Agent {
         })
         if (compaction) {
           const next = applyCompaction(messages, compaction.result)
-          const dropped = messages.length - next.length
+          // 折叠掉的消息条数 = 折叠前的正文条数 − 保留的正文条数（摘要消息本身不算）。
+          const beforeBody = messages.filter((m) => m.role !== 'system').length
+          const dropped = Math.max(0, beforeBody - Math.max(0, Math.trunc(compaction.result.keepCount)))
           messages.splice(0, messages.length, ...next)
           await emit(SESSION_EVENT.compaction, {
             summary: compaction.result.summary,
@@ -237,11 +249,29 @@ export class AgentLoop implements Agent {
             dropped,
             hook: compaction.hook,
           })
+          compactionEnd = {
+            turn,
+            compacted: true,
+            dropped,
+            keepCount: compaction.result.keepCount,
+            hook: compaction.hook,
+          }
           this.#ctx.logger.debug(`上下文已压缩：折叠 ${dropped} 条消息（${compaction.hook}）`)
         }
       } catch (error) {
+        await emit(SESSION_EVENT.compactionEnd, {
+          turn,
+          compacted: false,
+          failed: true,
+          durationMs: Date.now() - compactionStartedAt,
+        })
         return failTurn({ code: 'UNKNOWN', message: errorMessage(error) })
       }
+      await emit(SESSION_EVENT.compactionEnd, {
+        ...compactionEnd,
+        durationMs: Date.now() - compactionStartedAt,
+        estimatedTokens: estimateRequestTokens(messages, availableTools()),
+      })
 
       // 回合预算提示：让模型知道本轮还能调用几次模型，接近上限时主动收尾，
       // 而不是突然被 maxIterations 截断。带 source.kind 的消息只在模型侧可见。
@@ -597,6 +627,11 @@ export class AgentLoop implements Agent {
     model: LlmModelInfo,
   ): Promise<LlmMessage[]> {
     const supportsImages = model.inputModalities === undefined || model.inputModalities.includes('image')
+    const incomingImages = messages.reduce((count, message) => (
+      message.role === 'user' && message.images?.length ? count + message.images.length : count
+    ), 0)
+    let missingImages = 0
+    let oversizedImages = 0
     const prepared: LlmMessage[] = []
     for (const message of messages) {
       if (message.role !== 'user' || !message.images?.length) {
@@ -638,11 +673,19 @@ export class AgentLoop implements Agent {
       if (oversized > 0) {
         notes.push(`${oversized} 张图片的宽或高超过 ${MAX_IMAGE_EDGE}px 上限，已省略；需要细节可重新截图/压缩后再发`)
       }
+      missingImages += missing
+      oversizedImages += oversized
       prepared.push({
         ...message,
         ...(notes.length > 0 ? { content: `${message.content}\n[${notes.join('；')}]`.trim() } : {}),
         images,
       })
+    }
+    if (incomingImages > 0) {
+      const sentImages = prepared.reduce((count, message) => (
+        message.role === 'user' && message.images?.length ? count + message.images.length : count
+      ), 0)
+      this.#ctx.logger.info(`[图片诊断] ${model.provider}/${model.id} inputModalities=${JSON.stringify(model.inputModalities)} supportsImages=${supportsImages} 收到=${incomingImages} 实际发送=${sentImages} 丢失=${missingImages} 超限=${oversizedImages}`)
     }
     // 工具批次必须连续：工具返回的图片消息可能夹在多个 tool 结果之间，
     // 严格的服务端会因此判定后续 tool_call_id 无响应。发送前统一整理顺序。

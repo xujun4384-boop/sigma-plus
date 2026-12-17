@@ -7,12 +7,16 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import {
   Kernel,
+  SESSION_EVENT,
   countConversationTurns,
   countUnreadReplies,
   errorMessage,
   formatIssues,
   replayMessages,
+  replaySessionMessages,
+  selfWorkspaceTagPath,
   splitLines,
+  touchesTaggedSelfWorkspace,
   uiRpcPermissions,
   validateConfig,
   pendingQuestionsFromEvents,
@@ -34,6 +38,7 @@ import {
 } from '@sigma-plus/ui-bundler'
 import { listDirectory, readTextFile, resolveWithin } from './fs.ts'
 import { WorkspaceWatcher, type WorkspaceFileEvent } from './fs-watch.ts'
+import { LEGACY_SHELL_NOTICE, clipTitle, sessionTitleFromEvents, userSearchText } from './session-title.ts'
 import {
   APPROVAL_SCRIPT,
   ASK_USER_SCRIPT,
@@ -112,12 +117,6 @@ function resolveThemeMode(mode: ThemeMode): 'dark' | 'light' {
   if (mode !== 'auto') return mode
   const hour = new Date().getHours()
   return hour >= 19 || hour < 8 ? 'dark' : 'light'
-}
-
-/** 列表标题：压成一行并截断，避免长提示词把列表撑变形。 */
-function clipTitle(text: string, max = 60): string {
-  const flat = text.replace(/\s+/gu, ' ').trim()
-  return flat.length > max ? `${flat.slice(0, max)}…` : flat
 }
 
 /** 最新一轮的结果：完成 / 中断（取消、超步数、未收尾）/ 失败。 */
@@ -594,6 +593,9 @@ function registerIpc(): void {
     const info = kernel?.describePlugins().find((plugin) => plugin.id === id)
     if (!info) throw new Error(`未知插件: ${id}`)
     if (info.locked && !enabled) throw new Error('内置插件不能禁用')
+    if (enabled && info.selfWorkspaceLock === true && selfWorkspaceProtected()) {
+      throw new Error(`当前工作区是 Sigma Plus 自身目录，插件「${info.name || info.id}」已锁定，无法启用`)
+    }
     await userProfile.setEnabled(id, enabled)
     return await reloadKernel() ? { reloaded: true } : { restartRequired: true }
   })
@@ -623,6 +625,9 @@ function registerIpc(): void {
     const info = kernel?.describePlugins().find((plugin) => plugin.id === id)
     if (!info) throw new Error(`未知插件: ${id}`)
     if (!info.configSchema) throw new Error('该插件没有配置项')
+    if (info.selfWorkspaceLock === true && selfWorkspaceProtected()) {
+      throw new Error(`当前工作区是 Sigma Plus 自身目录，插件「${info.name || info.id}」已锁定，无法修改配置`)
+    }
 
     const issues = validateConfig(info.configSchema as JsonSchema, config)
     if (issues.length > 0) {
@@ -1041,6 +1046,7 @@ function registerIpc(): void {
       ...(model.name ? { name: model.name } : {}),
       ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
       ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }),
+      ...(model.displayMultiplier === undefined ? {} : { displayMultiplier: model.displayMultiplier }),
       ...(model.reasoningEfforts ? { reasoningEfforts: [...model.reasoningEfforts] } : {}),
       ...(model.defaultReasoning ? { defaultReasoning: model.defaultReasoning } : {}),
     })) ?? []
@@ -1103,17 +1109,28 @@ function registerIpc(): void {
           if (event.type === 'turn/end' && event.sessionId && event.sessionId === uiState.lastSessionId()) {
             void uiState.markSessionRead(event.sessionId, event.ts)
           }
-          mainWindow?.webContents.send('sigma:agent:event', { runId, event })
+          // 信封必须带 sessionId：渲染层靠它给新会话回填 id。缺了它，中途停止后
+          // sessionId 会一直是 null，下一条消息就另起新会话（上下文丢失）。
+          mainWindow?.webContents.send('sigma:agent:event', { runId, sessionId: event.sessionId, event })
           // 后台会话结束时列表要刷新状态；remote-access 未安装时没有 state 事件可依赖。
           if (event.type === 'turn/end' && event.sessionId) {
             mainWindow?.webContents.send('sigma:session:updated', { id: event.sessionId })
           }
         },
         onDelta: (delta) => {
-          mainWindow?.webContents.send('sigma:agent:delta', { runId, delta })
+          mainWindow?.webContents.send('sigma:agent:delta', {
+            runId,
+            ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+            delta,
+          })
         },
         onStream: (type, data) => {
-          mainWindow?.webContents.send('sigma:agent:stream', { runId, type, data })
+          mainWindow?.webContents.send('sigma:agent:stream', {
+            runId,
+            ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+            type,
+            data,
+          })
         },
       })
       // 本轮由脚本/命令写出的文件，工具自己报不出来，用工作区监听补齐。
@@ -1162,9 +1179,7 @@ function registerIpc(): void {
       if (typeof meta?.parentSessionId === 'string' && meta.parentSessionId !== '') continue
       const messages = replayMessages(events)
       if (messages.length === 0) continue
-      const firstUser = messages.find(
-        (message) => message.role === 'user' && typeof message.content === 'string',
-      )
+      const title = sessionTitleFromEvents(events)
       const readAt = uiState.sessionReadAt(id) ?? unreadSince
       summaries.push({
         id,
@@ -1176,9 +1191,7 @@ function registerIpc(): void {
         status: activeRuns.some((run) => run.sessionId === id) ? 'running' : sessionTurnStatus(events),
         // 未读数 = 上次看过之后又完成的回合数；正在看的会话会在每条 turn/end 标记已读。
         unreadCount: countUnreadReplies(events, readAt),
-        ...(firstUser && typeof firstUser.content === 'string'
-          ? { title: clipTitle(firstUser.content) }
-          : {}),
+        ...(title ? { title } : {}),
       })
     }
     // 运行中的会话置顶，其余按更新时间；这样并行的任务不会被挤出列表。
@@ -1208,15 +1221,13 @@ function registerIpc(): void {
       if (scope === 'workspace' && !samePath(meta.cwd, workspaceRoot)) continue
       const messages = replayMessages(events)
       let ordinal = 0
-      let title = ''
+      // 搜索结果里的标题与会话列表同一口径：取第一条人类输入，不能取压缩摘要。
+      const title = sessionTitleFromEvents(events)
       const sessionHits = []
       for (const [messageIndex, message] of messages.entries()) {
         const parts = messageSearchParts(message)
         if (parts.length === 0) continue
         ordinal += 1
-        if (!title && message.role === 'user' && parts[0]?.text.trim()) {
-          title = clipTitle(parts[0].text)
-        }
         for (const part of parts) {
           const matchIndex = normalizeSessionSearchText(part.text).indexOf(needle)
           if (matchIndex < 0) continue
@@ -1266,11 +1277,12 @@ function registerIpc(): void {
       }
     }
     const meta = events.find((item) => item.type === 'session/meta')?.data as { cwd?: unknown } | undefined
-    const messages = replayMessages(events).map((message) => {
+    const messages = replaySessionMessages(events).map((message) => {
       if (message.role !== 'tool') return message
       const details = toolDetails.get(message.toolCallId)
       return details === undefined ? message : { ...message, data: details }
     })
+    // replaySessionMessages 只给界面副本附加 timestamp；原会话事件与模型消息保持不变。
     const failure = lastTurnError(events)
     return {
       id,
@@ -1568,19 +1580,22 @@ function listHostPlugins(): Array<Record<string, unknown>> {
     ...(plugin.configSchema ? { configSchema: plugin.configSchema } : {}),
   }))
 
-  const kernelPlugins = (kernel?.describePlugins() ?? []).map((info) => {
-    const pending = userProfile.get(info.id)
-    const enabled = typeof pending?.enabled === 'boolean' ? pending.enabled : info.enabled
-    const pendingConfig = pending?.config
-    return {
-      ...info,
-      enabled,
-      ...(pendingConfig && typeof pendingConfig === 'object'
-        ? { config: { ...info.config, ...(pendingConfig as Record<string, unknown>) } }
-        : {}),
-      source: 'kernel',
-    }
-  })
+  const selfProtected = selfWorkspaceProtected()
+  const kernelPlugins = (kernel?.describePlugins() ?? [])
+    .filter((info) => !(selfProtected && info.selfWorkspaceLock === true))
+    .map((info) => {
+      const pending = userProfile.get(info.id)
+      const enabled = typeof pending?.enabled === 'boolean' ? pending.enabled : info.enabled
+      const pendingConfig = pending?.config
+      return {
+        ...info,
+        enabled,
+        ...(pendingConfig && typeof pendingConfig === 'object'
+          ? { config: { ...info.config, ...(pendingConfig as Record<string, unknown>) } }
+          : {}),
+        source: 'kernel',
+      }
+    })
 
   return [...uiPlugins, ...kernelPlugins]
 }
@@ -1758,16 +1773,8 @@ async function assertWorkspaceSwitchable(): Promise<void> {
 async function sessionTitleOf(sessionId: string | undefined): Promise<string | undefined> {
   if (!sessionId || !kernel) return undefined
   const events = await kernel.sessions.read(sessionId).catch((): SessionEvent[] => [])
-  for (const event of events) {
-    if (event.type !== 'message') continue
-    const message = (event.data as {
-      message?: { role?: unknown; content?: unknown; source?: unknown }
-    } | undefined)?.message
-    if (message?.role !== 'user' || message.source != null || typeof message.content !== 'string') continue
-    const title = clipTitle(message.content, 30)
-    if (title) return title
-  }
-  return undefined
+  const title = sessionTitleFromEvents(events, 30)
+  return title || undefined
 }
 
 /** 给审批 / 提问请求补会话标题；取不到标题就原样返回，界面回退到会话 id。 */
@@ -2267,18 +2274,6 @@ function normalizeSessionSearchText(text: string): string {
   return text.normalize('NFKC').toLocaleLowerCase()
 }
 
-/** 用户附件引用是模型协议，不是用户实际输入；正文与聊天窗口保持同一拆分规则。 */
-function userSearchText(text: string): string {
-  if (!text.startsWith(ATTACHMENT_PROMPT_PREFIX)) return text
-  const lines = text.slice(ATTACHMENT_PROMPT_PREFIX.length).replace(/^\n/u, '').split('\n')
-  let index = 0
-  while (lines[index]?.startsWith('- ')) index += 1
-  return lines.slice(index).join('\n').trimStart()
-}
-
-/** 早期版本的后台命令回执没写 source，只能按前缀兜底：它们同样不是用户输入。 */
-const LEGACY_SHELL_NOTICE = /^\s*\[(?:后台命令已结束|命令已结束)\]/u
-
 function messageSearchParts(message: SearchMessage): Array<{ blockIndex: number; text: string }> {
   if (message.source?.kind !== undefined) return []
   if (message.role === 'user'
@@ -2305,6 +2300,19 @@ function searchSnippet(text: string, matchIndex: number, matchLength: number): s
   const start = Math.max(0, matchIndex - 48)
   const end = Math.min(text.length, matchIndex + matchLength + 88)
   return `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/gu, ' ').trim()}${end < text.length ? '…' : ''}`
+}
+
+/** 给自身目录打标签：标签文件是后续禁止沙箱触碰自身目录的唯一依据，不写死路径。 */
+async function ensureSelfDirectoryTag(): Promise<void> {
+  const path = selfWorkspaceTagPath(projectRoot)
+  if (existsSync(path)) return
+  const tag = { kind: 'sigma-plus-self', root: projectRoot, taggedAt: new Date().toISOString() }
+  await writeFile(path, `${JSON.stringify(tag, null, 2)}\n`, 'utf8')
+}
+
+/** 当前工作区（主目录或附加目录）是否进入/覆盖了带标签的自身目录。 */
+function selfWorkspaceProtected(): boolean {
+  return touchesTaggedSelfWorkspace([workspaceRoot, ...extraDirs], projectRoot)
 }
 
 /** 启动时恢复上次打开的目标文件夹；目录已不存在就退回应用目录。 */
@@ -2500,6 +2508,7 @@ app.whenReady().then(async () => {
   await migrateUiOverrides()
   await userProfile.load()
   await uiProfile.load()
+  await ensureSelfDirectoryTag()
   await restoreWorkspace()
 
   try {

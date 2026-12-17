@@ -6,6 +6,7 @@
   "runtime": "node",
   "description": "用 Windows 受限令牌限制 shell 的写入范围：可读任意文件，只允许写工作区、附加目录与私有临时目录；默认关闭，启用后所有 shell 命令都走沙箱",
   "entry": "./src/index.ts",
+  "selfWorkspaceLock": true,
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

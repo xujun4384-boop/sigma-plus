@@ -11,6 +11,7 @@ import { defaultValueOf, renderSchemaForm } from './form.ts'
 let settingsOpen = false
 let activePage = 'general'
 let settingsScrollTop = 0
+let pluginSearchQuery = ''
 /**
  * 抽屉内容只有一份 DOM，但每次面板重渲染都会产生新的闭包。
  * 已弃用闭包里的异步绘制若晚于新闭包返回，就会把新内容覆盖掉；
@@ -178,6 +179,47 @@ const STYLE = `
   background: var(--surface-muted);
   min-width: 0;
 }
+.settings-search-wrap { margin: 12px 0 4px; }
+.settings-search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.settings-search::placeholder { color: var(--text-muted); }
+.settings-search:focus { outline: 2px solid var(--brand); outline-offset: -1px; border-color: var(--brand); }
+.settings-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 4px;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.settings-section-head:hover { color: var(--brand); }
+.settings-section-chevron {
+  flex: none;
+  transition: transform 0.15s ease;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+.settings-section[data-collapsed="true"] .settings-section-chevron { transform: rotate(-90deg); }
+.settings-section-count { margin-left: auto; font-weight: 400; color: var(--text-muted); font-size: 11px; }
+.settings-section-body { margin-top: 6px; }
+.settings-section[data-collapsed="true"] .settings-section-body { display: none; }
+.settings-section-empty { padding: 6px 4px; font-size: 12px; color: var(--text-muted); }
 .settings-plugin-main { flex: 1; min-width: 0; }
 .settings-plugin-name { font-weight: 600; color: var(--text); }
 .settings-plugin-meta { margin-top: 2px; font-size: 12px; color: var(--text-muted); word-break: break-word; }
@@ -850,7 +892,15 @@ const plugin: UiPluginDefinition = {
         } else if (page === 'plugins') {
           renderPluginList(content, plugins ?? [])
         } else if (page.startsWith('plugin:')) {
-          renderPluginDetail(content, page.slice('plugin:'.length), plugins ?? [])
+          const id = page.slice('plugin:'.length)
+          if ((plugins ?? []).some((item) => item.id === id)) {
+            renderPluginDetail(content, id, plugins ?? [])
+          } else {
+            // 插件在当前工作区被隐藏（例如自身目录锁定沙箱插件）：退回插件列表。
+            activePage = 'plugins'
+            drawTabs()
+            renderPluginList(content, plugins ?? [])
+          }
         } else if (page.startsWith('custom:')) {
           renderCustomPage(content, page.slice('custom:'.length))
         } else {
@@ -1218,22 +1268,116 @@ const plugin: UiPluginDefinition = {
           ['asset', '资源'],
         ]
 
-        for (const [kind, label] of groups) {
-          const group = plugins.filter((item) => (item.kind ?? 'tool') === kind)
-          if (group.length === 0) continue
-
-          const section = document.createElement('div')
-          section.className = 'settings-section'
-          const heading = document.createElement('p')
-          heading.className = 'settings-label'
-          heading.textContent = label
-          section.append(heading)
-
-          for (const info of group) {
-            section.append(renderPluginRow(info))
+        // 折叠状态按类目持久化：默认展开，用户折叠过的类目记住。
+        const COLLAPSE_KEY = 'sigma:settings:plugin-collapsed'
+        const readCollapsed = (): Set<string> => {
+          try {
+            const raw = localStorage.getItem(COLLAPSE_KEY)
+            if (!raw) return new Set()
+            const parsed = JSON.parse(raw)
+            return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [])
+          } catch {
+            return new Set()
           }
-          content.append(section)
         }
+        const writeCollapsed = (set: Set<string>): void => {
+          try {
+            localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...set]))
+          } catch {
+            /* 忽略存储失败 */
+          }
+        }
+        const collapsed = readCollapsed()
+
+        const searchWrap = document.createElement('div')
+        searchWrap.className = 'settings-search-wrap'
+        const search = document.createElement('input')
+        search.type = 'search'
+        search.className = 'settings-search'
+        search.placeholder = '搜索插件（名称 / id / 描述）…'
+        search.setAttribute('aria-label', '搜索插件')
+        search.value = pluginSearchQuery
+        search.addEventListener('input', () => {
+          pluginSearchQuery = search.value
+        })
+        searchWrap.append(search)
+        content.append(searchWrap)
+
+        const listHost = document.createElement('div')
+        content.append(listHost)
+
+        const haystack = (info: UiPluginDescriptor): string =>
+          [info.name, info.id, info.description, info.kind, info.version, info.source]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+
+        const drawGroups = (): void => {
+          listHost.innerHTML = ''
+          const tokens = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+          const searching = tokens.length > 0
+          const matches = (info: UiPluginDescriptor): boolean =>
+            !searching || tokens.every((token) => haystack(info).includes(token))
+
+          let shown = 0
+          for (const [kind, label] of groups) {
+            const all = plugins.filter((item) => (item.kind ?? 'tool') === kind)
+            if (all.length === 0) continue
+            const group = all.filter(matches)
+            // 搜索时隐藏没有命中的类目
+            if (searching && group.length === 0) continue
+
+            const section = document.createElement('div')
+            section.className = 'settings-section'
+            // 搜索时强制展开，保证命中结果可见
+            const isCollapsed = !searching && collapsed.has(kind)
+            section.dataset.collapsed = String(isCollapsed)
+
+            const head = document.createElement('button')
+            head.type = 'button'
+            head.className = 'settings-section-head'
+            head.setAttribute('aria-expanded', String(!isCollapsed))
+
+            const chevron = document.createElement('span')
+            chevron.className = 'settings-section-chevron'
+            chevron.textContent = '▾'
+            const headLabel = document.createElement('span')
+            headLabel.textContent = label
+            const count = document.createElement('span')
+            count.className = 'settings-section-count'
+            count.textContent = searching ? `${group.length} / ${all.length}` : String(all.length)
+            head.append(chevron, headLabel, count)
+            head.addEventListener('click', () => {
+              if (searching) return
+              if (collapsed.has(kind)) collapsed.delete(kind)
+              else collapsed.add(kind)
+              writeCollapsed(collapsed)
+              const nowCollapsed = collapsed.has(kind)
+              section.dataset.collapsed = String(nowCollapsed)
+              head.setAttribute('aria-expanded', String(!nowCollapsed))
+            })
+            section.append(head)
+
+            const body = document.createElement('div')
+            body.className = 'settings-section-body'
+            for (const info of group) {
+              body.append(renderPluginRow(info))
+            }
+            section.append(body)
+            listHost.append(section)
+            shown += group.length
+          }
+
+          if (shown === 0) {
+            const empty = document.createElement('p')
+            empty.className = 'settings-section-empty'
+            empty.textContent = searching ? `没有匹配「${search.value.trim()}」的插件。` : '没有插件。'
+            listHost.append(empty)
+          }
+        }
+
+        search.addEventListener('input', drawGroups)
+        drawGroups()
       }
 
       const renderPluginRow = (info: UiPluginDescriptor): HTMLElement => {
@@ -1520,10 +1664,17 @@ const plugin: UiPluginDefinition = {
       }
       document.addEventListener('keydown', onKeydown)
 
+      const offWorkspace = context.events.on('workspace/changed', () => {
+        if (!settingsOpen) return
+        drawTabs()
+        void drawContent()
+      })
+
       if (settingsOpen) show()
 
       return () => {
         disposed = true
+        offWorkspace()
         document.removeEventListener('keydown', onKeydown)
         removeStyle()
         mount.replaceChildren()

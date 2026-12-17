@@ -20,6 +20,11 @@ export interface OpenAiCompatConfig {
   maxTokensField?: 'max_tokens' | 'max_completion_tokens'
   /** 流式响应返回 usage。 */
   includeUsage?: boolean
+  /**
+   * 上游只识别请求最后一条消息里的图片（历史图片会被静默丢弃）。
+   * 开启后，发送前把历史带图消息的图片合并到最后一条 user 消息。
+   */
+  imageInLastMessageOnly?: boolean
 }
 
 export interface OpenAiModelConfig {
@@ -27,6 +32,8 @@ export interface OpenAiModelConfig {
   name?: string
   contextWindow?: number
   maxOutputTokens?: number
+  /** 仅用于模型选择器展示的倍率（如 0.3 显示 ×0.3），不参与请求。 */
+  displayMultiplier?: number
   inputModalities?: LlmModality[]
   reasoningEfforts?: string[]
   defaultReasoning?: string
@@ -80,6 +87,12 @@ const MODEL_SCHEMA: JsonSchema = {
     name: { type: 'string', title: '显示名' },
     contextWindow: { type: 'integer', minimum: 1, title: '上下文窗口', description: '留空用服务端点的默认值' },
     maxOutputTokens: { type: 'integer', minimum: 1, title: '输出上限' },
+    displayMultiplier: {
+      type: 'number',
+      minimum: 0,
+      title: '显示倍率',
+      description: '仅用于模型选择器展示，例如 0.3 显示为 ×0.3；0 表示免费',
+    },
     inputModalities: {
       type: 'array',
       title: '输入模态',
@@ -192,6 +205,12 @@ export const Config: JsonSchema = {
                 default: 'max_tokens',
               },
               includeUsage: { type: 'boolean', title: '流式返回用量', default: true },
+              imageInLastMessageOnly: {
+                type: 'boolean',
+                title: '图片只认最后一条消息',
+                default: false,
+                description: '部分上游只识别请求最后一条消息里的图片；开启后会把历史图片合并到最后一条 user 消息',
+              },
             },
           },
         },
@@ -275,6 +294,7 @@ export function resolveRoutes(
         toolResultName: route.compat?.toolResultName ?? false,
         maxTokensField: route.compat?.maxTokensField ?? 'max_tokens',
         includeUsage: route.compat?.includeUsage ?? true,
+        imageInLastMessageOnly: route.compat?.imageInLastMessageOnly ?? false,
       },
     })
   }
@@ -290,6 +310,11 @@ export function modelInfoOf(route: ResolvedRoute, model: OpenAiModelConfig): Llm
     ...(model.name ? { name: model.name } : {}),
     contextWindow: model.contextWindow ?? route.defaultContextWindow,
     maxOutputTokens: model.maxOutputTokens ?? route.defaultMaxOutputTokens,
+    ...(typeof model.displayMultiplier === 'number'
+      && Number.isFinite(model.displayMultiplier)
+      && model.displayMultiplier >= 0
+      ? { displayMultiplier: model.displayMultiplier }
+      : {}),
     inputModalities: model.inputModalities ?? ['text'],
     ...(model.reasoningEfforts && model.reasoningEfforts.length > 0
       ? { reasoningEfforts: model.reasoningEfforts }

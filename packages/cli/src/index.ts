@@ -90,6 +90,12 @@ function describeEvent(event: SessionEvent): string {
       return `turn/end(${String(data?.reason)})`
     case 'error':
       return `error(${String(data?.message)})`
+    case 'compaction/start':
+      return `compaction/start(估算 ${String(data?.estimatedTokens ?? '?')} tokens)`
+    case 'compaction/end':
+      return `compaction/end(${data?.compacted === true
+        ? `折叠 ${String(data?.dropped ?? 0)} 条，保留 ${String(data?.keepCount ?? 0)} 条`
+        : '未压缩'}${typeof data?.durationMs === 'number' ? `，${String(data.durationMs)}ms` : ''})`
     default: {
       const payload = JSON.stringify(data ?? null)
       return `${event.type}${payload === 'null' ? '' : ` ${truncate(payload, 100)}`}`

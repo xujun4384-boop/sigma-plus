@@ -1,25 +1,60 @@
 import {
+  SESSION_EVENT,
   errorMessage,
-  estimateMessageTokens,
-  estimateRequestTokens,
-  promptBudget,
+  replayMessages,
   type CompactionHook,
   type Context,
   type JsonSchema,
   type LlmMessage,
   type LlmRouter,
+  type LlmToolSpec,
   type LoopHooks,
+  type PluginRpcRegistry,
+  type RequestProjectionHook,
+  type SessionStore,
+  type ToolRegistry,
 } from '@sigma-plus/core'
+import { createTokenMeter, type TokenMeter } from './tokens.ts'
+import {
+  bodyMessages,
+  countOrphanToolResults,
+  foldedMessages,
+  repairToolPairing,
+  selectKeepCount,
+} from './window.ts'
+import { pruneToolResults, projectWithPrune, type PruneConfig } from './pruner.ts'
+import {
+  SUMMARY_INSTRUCTION,
+  clampTranscript,
+  countSections,
+  renderTranscript,
+  summarize,
+  type SummarizeConfig,
+} from './summarizer.ts'
 
-export interface CompactionConfig {
+/**
+ * 上下文压缩：把超预算的历史折叠成「结构化 checkpoint + 最近若干条」。
+ *
+ * 四层协作（都在插件范围内，不改 core）：
+ * 1) tokenMeter —— 统一的预算/占用判断；
+ * 2) 请求投影钩子 —— 接近窗口时先剪工具结果（只影响本次请求，日志不动）；
+ * 3) 压缩钩子 —— 仍然超阈值时生成摘要并折叠历史（由 loop 落盘为 compaction 事件）；
+ * 4) /compact 命令 —— 用户手动触发同一套压缩（RPC 操作）。
+ */
+
+export interface CompactionConfig extends PruneConfig, SummarizeConfig {
   /** 估算用量超过预算的这个比例就压缩。 */
   thresholdRatio?: number
   /** 尾部保留内容约占预算的比例。 */
   retainRatio?: number
   /** 给输出与安全留的余量。 */
   reserveTokens?: number
-  /** 送给摘要模型的原文上限（字符）。 */
+  /** 传给摘要模型的原文上限（字符）。 */
   maxTranscriptChars?: number
+  /** 关闭自动压缩（只留 /compact 手动触发）。 */
+  auto?: boolean
+  /** 关闭剪枝。 */
+  prune?: boolean
 }
 
 export const Config: JsonSchema = {
@@ -31,7 +66,7 @@ export const Config: JsonSchema = {
       minimum: 0.1,
       maximum: 1,
       default: 0.8,
-      description: '估算用量超过预算的这个比例就触发压缩',
+      description: '估算用量超过预算的这个比例就压缩',
     },
     retainRatio: {
       type: 'number',
@@ -52,51 +87,150 @@ export const Config: JsonSchema = {
       default: 12000,
       description: '送给摘要模型的原文上限（字符）',
     },
+    maxSummaryChars: {
+      type: 'integer',
+      minimum: 200,
+      default: 4000,
+      description: '摘要本身的字符上限；超过视为失败',
+    },
+    auto: {
+      type: 'boolean',
+      default: true,
+      description: '是否允许自动压缩；关掉后只有 /compact 会压缩',
+    },
+    prune: {
+      type: 'boolean',
+      default: true,
+      description: '是否在超阈值时先剪工具结果',
+    },
+    pruneThresholdRatio: {
+      type: 'number',
+      minimum: 0.1,
+      maximum: 1,
+      default: 0.6,
+      description: '先剪工具结果的触发比例',
+    },
+    toolResultMaxChars: {
+      type: 'integer',
+      minimum: 100,
+      default: 8000,
+      description: '单条工具结果保留的字符上限',
+    },
+    toolResultHeadChars: {
+      type: 'integer',
+      minimum: 0,
+      default: 4800,
+      description: '剪工具结果时保留的开头字符数',
+    },
+    toolResultTailChars: {
+      type: 'integer',
+      minimum: 0,
+      default: 1600,
+      description: '剪工具结果时保留的结尾字符数',
+    },
+    reusePrefix: {
+      type: 'boolean',
+      default: true,
+      description: '摘要请求复用主请求的 system 与 tools 前缀以命中提示缓存',
+    },
+    minSections: {
+      type: 'integer',
+      minimum: 0,
+      default: 0,
+      description: '摘要至少包含的段落数（0 表示不校验格式，只要摘要有效且变短）',
+    },
   },
 }
 
-export const inject = ['llm', 'loop-hooks']
+export const inject = ['llm', 'loop-hooks', 'rpc', 'session']
 
-/**
- * 上下文压缩：把超预算的历史折叠成「一段摘要 + 最近若干条」。
- * 摘要由一次独立的 LLM 调用生成；失败只告警，不影响本轮。
- */
 export function apply(ctx: Context, config: CompactionConfig): void {
   const hooks = ctx.require<LoopHooks>('loop-hooks')
   const llm = ctx.require<LlmRouter>('llm')
-  ctx.effect(() => hooks.compact(createCompactionHook(llm, config)))
+  const rpc = ctx.require<PluginRpcRegistry>('rpc')
+  const sessions = ctx.require<SessionStore>('session')
+  const meter = createTokenMeter({ reserveTokens: config.reserveTokens ?? 2048 })
+
+  // 自动压缩：只有配置允许时才挂。
+  if (config.auto !== false) {
+    ctx.effect(() => hooks.compact(createCompactionHook(llm, config, meter)))
+  }
+
+  // 请求投影：超阈值时先剪工具结果（日志不动，只影响本次请求）。
+  if (config.prune !== false) {
+    ctx.effect(() => hooks.projectRequest(createPruneHook(meter, config)))
+  }
+
+  // /compact：用户手动触发压缩。
+  ctx.effect(() => rpc.register<{ sessionId?: string }, ManualCompactionResult>(ctx, 'compact', {
+    description: '手动压缩当前会话：把历史折叠成结构化 checkpoint',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        sessionId: { type: 'string' },
+      },
+    } as JsonSchema,
+    execute: async (payload) => manualCompact({
+      llm,
+      meter,
+      sessions,
+      tools: ctx.get<ToolRegistry>('tools')?.toLlmTools() ?? [],
+      config,
+      sessionId: typeof payload?.sessionId === 'string' ? payload.sessionId : '',
+    }),
+  }))
 }
 
-const SUMMARY_INSTRUCTION = '你负责把一段进行中的对话压缩成摘要，供后续继续工作使用。\n'
-  + '保留：用户目标与约束、已确认的决定、改动过的文件与关键改动、尚未完成的事项、遇到的错误与结论。\n'
-  + '丢弃：寒暄、重复内容、已被推翻的尝试。\n'
-  + '用紧凑的要点列表输出，不要开场白。'
+// ── 自动压缩钩子 ──
 
-export function createCompactionHook(llm: LlmRouter, config: CompactionConfig = {}): CompactionHook {
+export function createCompactionHook(
+  llm: LlmRouter,
+  config: CompactionConfig = {},
+  meter: TokenMeter = createTokenMeter({ reserveTokens: config.reserveTokens ?? 2048 }),
+): CompactionHook {
   const threshold = config.thresholdRatio ?? 0.8
   const retain = config.retainRatio ?? 0.16
-  const reserve = config.reserveTokens ?? 2048
-  const maxChars = config.maxTranscriptChars ?? 12000
 
   return {
     name: 'context-compaction',
     async compact(input) {
-      const budget = promptBudget(input.model, { reserveTokens: reserve })
+      const budget = meter.budget(input.model)
       if (budget === undefined || budget <= 0) return
 
-      const estimated = estimateRequestTokens(input.messages, input.tools)
+      const estimated = meter.measure(input.messages, input.tools)
       if (estimated <= budget * threshold) return
 
       const keepCount = selectKeepCount(input.messages, Math.floor(budget * retain))
-      const folded = input.messages
-        .slice(0, input.messages.length - keepCount)
-        .filter((message) => message.role !== 'system')
+      const folded = foldedMessages(input.messages, keepCount)
       if (folded.length < 2) return
 
-      const transcript = clampTranscript(renderTranscript(folded), maxChars)
+      // 摘要前先剪工具结果：折叠区里的巨长工具输出没必要原样喂给摘要模型。
+      const clamped = config.prune === false
+        ? folded
+        : pruneToolResults(folded, config).messages
+      const transcript = renderTranscript(clamped)
+      const foldedChars = transcript.length
+
       try {
-        const summary = await summarize(llm, input.provider, input.model.id, transcript)
-        return summary ? { summary, keepCount } : undefined
+        const summary = await summarize({
+          llm,
+          provider: input.provider,
+          model: input.model,
+          transcript,
+          system: input.messages.filter((message) => message.role === 'system'),
+          tools: input.tools,
+          config: {
+            ...(config.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: config.maxTranscriptChars }),
+            ...(config.reusePrefix === undefined ? {} : { reusePrefix: config.reusePrefix }),
+          },
+        })
+        const checked = checkCompaction(summary, foldedChars, keepCount, input.messages, config)
+        if (!checked.ok) {
+          input.logger.warn(`上下文压缩放弃（${checked.reason}）`)
+          return undefined
+        }
+        return { summary: checked.summary ?? summary, keepCount }
       } catch (error) {
         // 压缩失败不该让这一轮失败：下一轮还会再试，最坏情况只是继续膨胀。
         input.logger.warn(`上下文压缩失败，本轮继续: ${errorMessage(error)}`)
@@ -106,71 +240,183 @@ export function createCompactionHook(llm: LlmRouter, config: CompactionConfig = 
   }
 }
 
-/** 从尾部往前累计，直到够 retainTokens；跳过的部分就是要折叠的。 */
-function selectKeepCount(messages: readonly LlmMessage[], retainTokens: number): number {
-  let total = 0
-  let count = 0
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]
-    if (!message || message.role === 'system') break
-    total += estimateMessageTokens(message)
-    count += 1
-    if (total >= retainTokens) break
-  }
-  return count
-}
+// ── 请求投影：先剪工具结果 ──
 
-function renderTranscript(messages: readonly LlmMessage[]): string {
-  return messages.map(describe).filter((line) => line !== '').join('\n\n')
-}
-
-function describe(message: LlmMessage): string {
-  switch (message.role) {
-    case 'user':
-      return `[用户] ${message.content}`
-    case 'assistant': {
-      const parts = message.content.map((block) => {
-        if (block.type === 'text') return block.text
-        if (block.type === 'toolCall') return `[调用工具 ${block.name} ${block.arguments}]`
-        return `[思考] ${block.text}`
-      })
-      return `[助手] ${parts.join('\n')}`
-    }
-    case 'tool':
-      return `[工具结果 ${message.name ?? ''}] ${message.content}`
-    default:
-      return ''
+export function createPruneHook(
+  meter: TokenMeter,
+  config: CompactionConfig = {},
+): RequestProjectionHook {
+  return {
+    name: 'context-compaction:prune',
+    order: 10,
+    project(input) {
+      const budget = meter.budget(input.model)
+      const outcome = projectWithPrune(input.messages, input.tools, meter, budget, config)
+      if (!outcome) return
+      return { messages: outcome.messages }
+    },
   }
 }
 
-/** 超长原文保留开头（目标）与结尾（最近状态），中间省略。 */
-function clampTranscript(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text
-  const head = Math.floor(maxChars * 0.3)
-  const tail = maxChars - head
-  return `${text.slice(0, head)}\n…（中间省略 ${text.length - maxChars} 字符）…\n${text.slice(-tail)}`
+// ── 手动压缩（/compact） ──
+
+export interface ManualCompactionResult {
+  ok: boolean
+  /** 折叠掉的消息条数。 */
+  dropped?: number
+  /** 保留的尾部条数。 */
+  keepCount?: number
+  /** 压缩前后的估算 token。 */
+  beforeTokens?: number
+  afterTokens?: number
+  /** 失败或无需压缩时的说明。 */
+  reason?: string
 }
 
-async function summarize(
-  llm: LlmRouter,
-  provider: string,
-  model: string,
-  transcript: string,
-): Promise<string> {
-  let text = ''
-  for await (const chunk of llm.stream({
-    provider,
-    model,
-    messages: [
-      { role: 'system', content: SUMMARY_INSTRUCTION },
-      { role: 'user', content: transcript },
-    ],
-    tools: [],
-  })) {
-    if (chunk.type === 'text' && chunk.text) text += chunk.text
-    if (chunk.type === 'finish' && (chunk.reason === 'error' || chunk.reason === 'aborted')) {
-      throw new Error(`摘要请求未完成（${chunk.reason}）`)
-    }
+/**
+ * 手动压缩：读会话日志 → 回放消息 → 折叠成摘要 → 追加 compaction 事件。
+ *
+ * 关键点：写进去的是 compaction 事件（不是消息），回放时 replayMessages
+ * 会用与 loop 完全相同的 applyCompaction 重建，所以「模型可见 ⟺ 已记录」仍然成立。
+ */
+export async function manualCompact(input: {
+  llm: LlmRouter
+  meter: TokenMeter
+  sessions: SessionStore
+  tools: readonly LlmToolSpec[]
+  config: CompactionConfig
+  sessionId: string
+}): Promise<ManualCompactionResult> {
+  const { llm, meter, sessions, tools, config, sessionId } = input
+  if (!sessionId) return { ok: false, reason: '缺少会话 id' }
+
+  const events = await sessions.read(sessionId)
+  const messages = replayMessages(events)
+  const body = bodyMessages(messages)
+  if (body.length < 2) return { ok: false, reason: '没有可压缩的历史' }
+
+  // 模型解析：优先用会话 meta 里记录的 provider/model。
+  const meta = events.find((event) => event.type === SESSION_EVENT.meta)?.data as
+    | { provider?: string; model?: string }
+    | undefined
+  const resolved = llm.resolve({
+    ...(typeof meta?.provider === 'string' ? { provider: meta.provider } : {}),
+    ...(typeof meta?.model === 'string' ? { model: meta.model } : {}),
+  })
+
+  const budget = meter.budget(resolved.model)
+  if (budget === undefined) return { ok: false, reason: '模型未声明上下文窗口，无法判断预算' }
+
+  const beforeTokens = meter.measure(messages, tools)
+  const retain = config.retainRatio ?? 0.16
+  const keepCount = selectKeepCount(messages, Math.floor(budget * retain))
+  const folded = foldedMessages(messages, keepCount)
+  if (folded.length < 2) return { ok: false, reason: '可折叠的历史太少' }
+
+  const clamped = config.prune === false ? folded : pruneToolResults(folded, config).messages
+  const transcript = renderTranscript(clamped)
+  const foldedChars = transcript.length
+
+  let summary: string
+  try {
+    summary = await summarize({
+      llm,
+      provider: resolved.adapter.id,
+      model: resolved.model,
+      transcript,
+      system: messages.filter((message) => message.role === 'system'),
+      tools,
+      config: {
+        ...(config.maxTranscriptChars === undefined ? {} : { maxTranscriptChars: config.maxTranscriptChars }),
+        ...(config.reusePrefix === undefined ? {} : { reusePrefix: config.reusePrefix }),
+      },
+    })
+  } catch (error) {
+    return { ok: false, reason: `摘要失败: ${errorMessage(error)}` }
   }
-  return text.trim()
+
+  const checked = checkCompaction(summary, foldedChars, keepCount, messages, config)
+  if (!checked.ok) return { ok: false, reason: checked.reason }
+
+  const handle = await sessions.open(sessionId)
+  try {
+    // 与 loop 的自动压缩同一口径：折叠掉的正文条数 = 正文总数 − 保留的尾部条数。
+    const dropped = Math.max(0, body.length - keepCount)
+    await handle.append(SESSION_EVENT.compaction, {
+      summary: checked.summary,
+      keepCount,
+      dropped,
+      hook: 'context-compaction:manual',
+    })
+  } finally {
+    await handle.dispose()
+  }
+
+  const after = replayMessages(await sessions.read(sessionId))
+  return {
+    ok: true,
+    keepCount,
+    dropped: Math.max(0, body.length - keepCount),
+    beforeTokens,
+    afterTokens: meter.measure(after, tools),
+  }
 }
+
+// ── 校验：把「摘要结果是否可信」收在一处 ──
+
+interface CompactionCheck {
+  ok: boolean
+  summary?: string
+  reason?: string
+}
+
+/**
+ * 压缩结果的体检：
+ * 1) shrink —— 摘要必须比被折叠原文短一截；
+ * 2) 段落 —— 至少出现若干段结构化 checkpoint 标题；
+ * 3) 配对 —— 折叠后的列表不能有悬空的工具结果。
+ */
+export function checkCompaction(
+  summary: string,
+  foldedChars: number,
+  keepCount: number,
+  messages: readonly LlmMessage[],
+  config: CompactionConfig = {},
+): CompactionCheck {
+  const text = summary.trim()
+  if (!text) return { ok: false, reason: '摘要为空' }
+
+  const maxSummaryChars = config.maxSummaryChars ?? 4000
+  if (text.length > maxSummaryChars) {
+    return { ok: false, reason: `摘要过长（${text.length} > ${maxSummaryChars}）` }
+  }
+  if (foldedChars > 0 && text.length >= foldedChars) {
+    return { ok: false, reason: `摘要没有变短（${text.length} ≥ ${foldedChars}）` }
+  }
+
+  const minSections = config.minSections ?? 0
+  const sections = countSections(text)
+  if (sections < minSections) {
+    return { ok: false, reason: `摘要缺少段落（${sections} < ${minSections}）` }
+  }
+
+  // 折叠后的形状：system + 摘要 + 尾部 keepCount 条（头部悬空工具结果会被修掉）。
+  const system = messages.filter((message) => message.role === 'system')
+  const body = bodyMessages(messages)
+  const keep = Math.max(0, Math.min(Math.trunc(keepCount), body.length))
+  const tail = repairToolPairing(keep > 0 ? body.slice(body.length - keep) : [])
+  const orphans = countOrphanToolResults(tail)
+  if (orphans > 0) {
+    return { ok: false, reason: `保留窗口有 ${orphans} 条悬空工具结果` }
+  }
+
+  // 摘要消息本身由 core 的 compactionMessage 拼装；这里只校验正文。
+  if (system.length === 0 && tail.length === 0) {
+    return { ok: false, reason: '压缩后没有剩余内容' }
+  }
+
+  return { ok: true, summary: text }
+}
+
+export { SUMMARY_INSTRUCTION, clampTranscript }
+export type { LlmMessage, LlmToolSpec }

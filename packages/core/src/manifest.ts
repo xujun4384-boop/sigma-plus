@@ -121,6 +121,8 @@ export interface PluginManifest {
   ui?: PluginUiSpec
   /** UI 插件为 true 时禁止用户禁用，用于插件管理器等自举入口。 */
   locked?: boolean
+  /** 当前工作区带自身目录标签时隐藏并锁定该插件（不可启用/修改配置）。 */
+  selfWorkspaceLock?: boolean
 }
 
 const KINDS: PluginKind[] = ['tool', 'agent', 'ui', 'asset', 'provider']
@@ -144,6 +146,7 @@ const MANIFEST_SCHEMA: JsonSchema = {
     dependencies: { type: 'array', items: { type: 'string' } },
     ui: UI_SCHEMA,
     locked: { type: 'boolean' },
+    selfWorkspaceLock: { type: 'boolean' },
   },
 }
 

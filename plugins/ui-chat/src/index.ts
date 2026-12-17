@@ -72,6 +72,18 @@ const STYLE = `
 .chat-column > * + * { margin-top: 24px; }
 .chat-turn { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .chat-turn-head:empty { display: none; }
+/* 每条可见消息的时间都保留日期，避免跨天回看时无法判断消息先后。 */
+.chat-timestamp {
+  display: block;
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  user-select: none;
+}
+.chat-timestamp-right { align-self: flex-end; text-align: right; }
+.chat-assistant > .chat-timestamp { margin-top: 2px; }
 /* 每轮结束后的统计标签：由界面插件填充，没有插件时保持空并隐藏 */
 .chat-turn-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .chat-turn-footer:empty { display: none; }
@@ -164,7 +176,7 @@ const STYLE = `
 .chat-hero[hidden] { display: none; }
 
 .chat-msg { min-width: 0; }
-.chat-user { display: flex; justify-content: flex-end; }
+.chat-user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .chat-bubble {
   max-width: min(560px, 84%);
   padding: 10px 16px;
@@ -467,6 +479,8 @@ const STYLE = `
 .md em { font-style: italic; }
 .md a { color: var(--brand-text); text-decoration: none; font-weight: 500; }
 .md a:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
+.md a.md-file-link { cursor: pointer; }
+.md a.md-file-link[data-path] { text-decoration-style: dotted; text-underline-offset: 3px; }
 .md ul, .md ol { margin: 12px 0; padding-left: 22px; }
 .md li + li { margin-top: 6px; }
 .md li > p { margin: 6px 0; }
@@ -992,6 +1006,8 @@ interface ChatImage {
 }
 
 export interface ChatMessage {
+  /** 对应消息事件的 ISO 时间；仅供界面展示，不属于模型消息。 */
+  timestamp?: string
   role?: string
   content?: string | ChatBlock[]
   isError?: boolean
@@ -1016,6 +1032,46 @@ function blocksOf(content: string | ChatBlock[] | undefined): ChatBlock[] {
   return Array.isArray(content) ? content : []
 }
 
+const padTimePart = (value: number): string => String(value).padStart(2, '0')
+
+/** 聊天正文始终显示日期与时分；同年不重复年份，跨年保留年份。 */
+export function formatChatTimestamp(timestamp: string | undefined, now = new Date()): string {
+  if (!timestamp) return ''
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return ''
+  const day = `${padTimePart(date.getMonth() + 1)}-${padTimePart(date.getDate())}`
+  const time = `${padTimePart(date.getHours())}:${padTimePart(date.getMinutes())}`
+  const year = date.getFullYear() === now.getFullYear() ? '' : `${date.getFullYear()}-`
+  return `${year}${day} ${time}`
+}
+
+/** 模型选择器里的计费倍率；0 是免费，也必须显示。 */
+export function formatModelMultiplier(value: number | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return ''
+  return `×${Number(value.toFixed(4))}`
+}
+
+function fullChatTimestamp(timestamp: string): string {
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return ''
+  const day = `${date.getFullYear()}-${padTimePart(date.getMonth() + 1)}-${padTimePart(date.getDate())}`
+  const time = `${padTimePart(date.getHours())}:${padTimePart(date.getMinutes())}:${padTimePart(date.getSeconds())}`
+  return `${day} ${time}`
+}
+
+/** 时间标签挂在每条可见消息旁，不写入 Markdown 或模型消息正文。 */
+function appendChatTimestamp(container: HTMLElement, timestamp: string | undefined, align: 'left' | 'right'): void {
+  const label = formatChatTimestamp(timestamp)
+  if (!label || !timestamp) return
+  const time = document.createElement('time')
+  time.className = `chat-timestamp chat-timestamp-${align}`
+  time.dateTime = timestamp
+  time.textContent = label
+  time.title = fullChatTimestamp(timestamp)
+  time.setAttribute('aria-label', `发送时间：${fullChatTimestamp(timestamp)}`)
+  container.append(time)
+}
+
 
 function compact(text: string, max = 72): string {
   const flat = text.replace(/\s+/gu, ' ').trim()
@@ -1032,7 +1088,7 @@ function prettyArguments(raw: string | undefined): string {
 }
 
 /** 工具行按类型给图标与文案；没登记的工具走通用图标。 */
-type ToolKind = 'read' | 'edit' | 'write' | 'shell' | 'search' | 'todo' | 'skill' | 'generic'
+type ToolKind = 'read' | 'edit' | 'write' | 'shell' | 'search' | 'todo' | 'skill' | 'compaction' | 'generic'
 
 const TOOL_KINDS: Record<string, ToolKind> = {
   read: 'read',
@@ -1045,6 +1101,8 @@ const TOOL_KINDS: Record<string, ToolKind> = {
   grep: 'search',
   todo_write: 'todo',
   skill: 'skill',
+  // 上下文压缩不是真工具，但复用它同一套过程行（进行中 → 已结束）。
+  compact_context: 'compaction',
 }
 
 /** 动作标签来自工具类别，不依赖文件名猜测；结果回填后也不会被文件类型覆盖。 */
@@ -1056,6 +1114,7 @@ const TOOL_ACTIONS: Record<ToolKind, string> = {
   search: 'GLOB',
   todo: 'TODO',
   skill: 'SKILL',
+  compaction: 'COMPACT',
   generic: 'TOOL',
 }
 
@@ -1068,6 +1127,7 @@ const TOOL_VERBS: Record<ToolKind, string> = {
   search: '搜索',
   todo: '更新待办',
   skill: '加载技能',
+  compaction: '压缩上下文',
   generic: '调用',
 }
 
@@ -1211,6 +1271,36 @@ function localPathOf(href: string): string | undefined {
   return value
 }
 
+/** 当前工作区根路径：文件链接的相对路径靠它补全成绝对路径（悬停提示用）。 */
+let workspaceRoot: string | null = null
+
+/** 把链接目标解析成绝对路径；相对路径以当前工作区根目录为根，外链/锚点返回 undefined。 */
+function absolutePathOf(href: string): string | undefined {
+  const raw = localPathOf(href)
+  if (!raw) return undefined
+  // 已是绝对路径：Windows 盘符、UNC、类 Unix 绝对路径
+  if (/^[a-zA-Z]:[\\/]/u.test(raw) || raw.startsWith('\\\\') || raw.startsWith('//') || raw.startsWith('/')) return raw
+  if (!workspaceRoot) return raw
+  const root = workspaceRoot.replace(/[\\/]+$/u, '')
+  const rel = raw.replace(/^\.[\\/]/u, '').replace(/^[\\/]+/u, '')
+  const sep = root.includes('\\') ? '\\' : '/'
+  return `${root}${sep}${rel.replace(/[\\/]+/gu, sep)}`
+}
+
+/** 给正文里的文件链接补上绝对路径的悬停提示（title 走系统 tooltip，不受容器裁剪影响）。 */
+function annotateFileLinks(container: HTMLElement): void {
+  for (const anchor of container.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    const href = anchor.getAttribute('href') ?? ''
+    if (href === '' || href.startsWith('#')) continue
+    const abs = absolutePathOf(href)
+    if (!abs) continue
+    const shown = /^[a-zA-Z]:\//u.test(abs) ? abs.replace(/\//gu, '\\') : abs
+    anchor.classList.add('md-file-link')
+    anchor.setAttribute('data-path', shown)
+    anchor.title = shown
+  }
+}
+
 /** 宽表格套一层自己的横向滚动容器：既不改表格布局，也不让聊天区出现横向滚动条。 */
 function wrapTables(container: HTMLElement): void {
   for (const table of [...container.querySelectorAll('table')]) {
@@ -1237,6 +1327,7 @@ function renderMarkdown(container: HTMLElement, source: string): void {
   })
   wrapTables(container)
   enhanceCode(container)
+  annotateFileLinks(container)
 }
 
 /** 本次应用运行里是否已经尝试过恢复上次的会话；切布局重挂面板时不重复打开。 */
@@ -1424,6 +1515,8 @@ const plugin: UiPluginDefinition = {
       let observedRun = false
       let observedFinished = false
       let sessionId: string | null = null
+      /** 刚被「停止」按钮打断的 run：它的迟到结果可以补回会话 id，其它 run 不行。 */
+      let stoppedRunId: string | null = null
       let openRevision = 0
       let searchHighlightTimer: ReturnType<typeof setTimeout> | undefined
       /** 历史回放的消息/文本块索引与聊天 DOM 对应，搜索定位不依赖可见序号猜位置。 */
@@ -2092,7 +2185,7 @@ const plugin: UiPluginDefinition = {
         thumb.title = label
       }
 
-      const appendUser = (text: string, images: readonly ChatImage[] = []): HTMLElement => {
+      const appendUser = (text: string, images: readonly ChatImage[] = [], timestamp?: string): HTMLElement => {
         endTurn()
         const turn = ensureTurn()
         turn.head.replaceChildren()
@@ -2122,6 +2215,7 @@ const plugin: UiPluginDefinition = {
         bubble.textContent = body
         stack.append(bubble)
         row.append(stack)
+        appendChatTimestamp(row, timestamp, 'right')
         turn.head.append(row)
         turn.details.open = true
         hideHero()
@@ -2145,12 +2239,13 @@ const plugin: UiPluginDefinition = {
         container.prepend(brand)
       }
 
-      const appendAssistant = (text: string): HTMLElement => {
+      const appendAssistant = (text: string, timestamp?: string): HTMLElement => {
         const turn = ensureTurn()
         hideHero()
         ensureBrand(turn.response)
         const row = element('div', 'chat-msg assistant chat-assistant')
         const body = element('div', 'md')
+        appendChatTimestamp(row, timestamp, 'left')
         row.append(body)
         turn.response.append(row)
         if (text) renderMarkdown(body, text)
@@ -2181,7 +2276,12 @@ const plugin: UiPluginDefinition = {
         resetToolGroup()
       }
 
-      const createReasoning = (): { details: HTMLDetailsElement; body: HTMLElement; preview: HTMLElement } => {
+      const createReasoning = (): {
+        details: HTMLDetailsElement
+        body: HTMLElement
+        preview: HTMLElement
+        group: ToolGroupView
+      } => {
         const details = document.createElement('details')
         details.className = 'chat-msg chat-process chat-reasoning'
         const summary = document.createElement('summary')
@@ -2196,7 +2296,7 @@ const plugin: UiPluginDefinition = {
         group.reasoning += 1
         group.list.append(details)
         refreshToolGroup(group)
-        return { details, body, preview }
+        return { details, body, preview, group }
       }
 
       const appendReasoning = (text: string): void => {
@@ -2232,6 +2332,8 @@ const plugin: UiPluginDefinition = {
         rows: ToolRowView[]
         /** 并入本组的思考段数：摘要里显示「思考」，正文藏在展开体里。 */
         reasoning: number
+        /** 本组还有思考在流式输出：摘要行下显示「正在思考…」。 */
+        reasoningStreaming: boolean
       }
       /** 工具条目：所有工具统一成「动作标签 + 名称 + 路径」，和文件改动列表同一种结构。 */
       interface ToolEntry {
@@ -2248,8 +2350,8 @@ const plugin: UiPluginDefinition = {
       const toolRowList: ToolRowView[] = []
       /** 当前正在累积的分组；遇到旁白、报错或换轮就断开。 */
       let activeToolGroup: ToolGroupView | null = null
-      /** 思考正文还在流式输出：分组摘要下的当前动作显示「正在思考…」。 */
-      let reasoningStreaming = false
+      /** 正在流式输出思考的那个分组：结束时要就地刷新它，不能只刷当前分组。 */
+      let reasoningGroup: ToolGroupView | null = null
 
       const toolSection = (labelText: string, content: string, isError = false): HTMLElement => {
         const section = element('div', 'chat-tool-section')
@@ -2294,6 +2396,14 @@ const plugin: UiPluginDefinition = {
       /** 调用参数 → 条目；拿不到路径或命令时退回工具名，保证总有可读的一行。 */
       const toolEntries = (name: string, args: Record<string, unknown>): ToolEntry[] => {
         const kind = toolKindOf(name)
+        if (kind === 'compaction') {
+          const before = typeof args.beforeTokens === 'number' ? args.beforeTokens : undefined
+          const after = typeof args.afterTokens === 'number' ? args.afterTokens : undefined
+          const detail = before !== undefined && after !== undefined
+            ? `${formatCompactTokens(before)} → ${formatCompactTokens(after)} tokens`
+            : undefined
+          return [{ type: TOOL_ACTIONS.compaction, name: '上下文', ...(detail ? { detail } : {}) }]
+        }
         const filePath = typeof args.file_path === 'string'
           ? args.file_path
           : (kind === 'search' && typeof args.path === 'string' ? args.path : '')
@@ -2366,9 +2476,10 @@ const plugin: UiPluginDefinition = {
       const refreshToolGroup = (group: ToolGroupView): void => {
         group.summaryText.textContent = summariseToolRows(group.rows, group.reasoning) || '处理中…'
         const running = [...group.rows].reverse().find((row) => !row.settled)
-        group.runningLine.hidden = running === undefined && !reasoningStreaming
+        const thinking = group.reasoningStreaming
+        group.runningLine.hidden = running === undefined && !thinking
         group.runningText.textContent = running === undefined
-          ? (reasoningStreaming ? '正在思考…' : '')
+          ? (thinking ? '正在思考…' : '')
           : `正在${TOOL_VERBS[running.kind]} ${compact(running.label, 60)}`
       }
 
@@ -2388,7 +2499,7 @@ const plugin: UiPluginDefinition = {
         const list = element('div', 'chat-expand-body chat-tool-group-list')
         details.append(summary, list)
         appendProcess(details)
-        return { summaryText, runningLine, runningText, list, rows: [], reasoning: 0 }
+        return { summaryText, runningLine, runningText, list, rows: [], reasoning: 0, reasoningStreaming: false }
       }
 
       const ensureToolGroup = (): ToolGroupView => {
@@ -2569,9 +2680,134 @@ const plugin: UiPluginDefinition = {
         scrollToBottom()
       }
 
+      // ── 压缩过程行：和工具调用同一种可展开结构（进行中 → 已结束） ──
+      // loop 的每一步都会发 compaction/start（它事先不知道这一步要不要压缩），
+      // 但只有真压缩了或压缩失败才值得在界面上留一行：起点先记成「待定」，
+      // 到 compaction/end 确认之后再落成一行，没压缩就整段丢弃。
+      let compactionStart: { estimatedTokens?: number; contextWindow?: number } | null = null
+
+      const createCompactionRow = (
+        estimatedTokens?: number,
+        contextWindow?: number,
+      ): ToolRowView => {
+        const details = document.createElement('details')
+        details.className = 'chat-msg chat-process chat-tool is-running'
+        details.dataset.kind = 'compaction'
+        const summary = document.createElement('summary')
+        const head = element('div', 'chat-tool-head')
+        const rows = element('div', 'chat-tool-files')
+        const usage = estimatedTokens !== undefined
+          ? `${formatCompactTokens(estimatedTokens)}${contextWindow ? ` / ${formatCompactTokens(contextWindow)}` : ''} tokens`
+          : ''
+        const entry = appendToolEntry(rows, {
+          type: TOOL_ACTIONS.compaction,
+          name: '上下文',
+          ...(usage ? { detail: usage } : {}),
+        })
+        entry.title = '上下文压缩'
+        const state = element('span', 'chat-tool-state')
+        head.append(rows, state, chevron())
+        summary.append(head)
+
+        const body = element('div', 'chat-expand-body chat-tool-body')
+        details.append(summary, body)
+        appendProcess(details)
+        scrollToBottom()
+
+        return {
+          details,
+          rows,
+          state,
+          body,
+          name: 'compact_context',
+          kind: 'compaction',
+          label: '上下文',
+          settled: false,
+          isError: false,
+          changes: [],
+        }
+      }
+
+      const beginCompaction = (data: {
+        estimatedTokens?: number
+        contextWindow?: number
+      } | undefined): void => {
+        compactionStart = {
+          ...(data?.estimatedTokens === undefined ? {} : { estimatedTokens: data.estimatedTokens }),
+          ...(data?.contextWindow === undefined ? {} : { contextWindow: data.contextWindow }),
+        }
+      }
+
+      /** 压缩结束：真压缩或压缩失败才落成一行；没压缩就什么都不显示。 */
+      const settleCompactionRow = (data: {
+        compacted?: boolean
+        dropped?: number
+        keepCount?: number
+        estimatedTokens?: number
+        durationMs?: number
+        failed?: boolean
+      } | undefined): void => {
+        const start = compactionStart
+        compactionStart = null
+        const failed = data?.failed === true
+        // 没压缩也没失败：这一步不值得留痕，直接丢弃起点。
+        if (data?.compacted !== true && !failed) return
+
+        const row = createCompactionRow(start?.estimatedTokens, start?.contextWindow)
+        row.settled = true
+        row.details.classList.remove('is-running')
+        if (failed) {
+          row.isError = true
+          row.details.classList.add('is-error')
+          row.state.innerHTML = CROSS_ICON
+        } else {
+          row.state.innerHTML = CHECK_ICON
+        }
+
+        const lines: string[] = []
+        if (data?.compacted === true) {
+          lines.push(`折叠 ${data.dropped ?? 0} 条，保留 ${data.keepCount ?? 0} 条`)
+        } else {
+          lines.push('压缩失败，本轮未折叠历史')
+        }
+        if (data?.estimatedTokens !== undefined) {
+          lines.push(`压缩后估算 ${formatCompactTokens(data.estimatedTokens)} tokens`)
+        }
+        if (data?.durationMs !== undefined) {
+          lines.push(data.durationMs < 1000
+            ? `${Math.max(1, Math.round(data.durationMs))}ms`
+            : `${(data.durationMs / 1000).toFixed(1)}s`)
+        }
+        row.body.append(toolSection('压缩', lines.join('\n'), failed))
+        scrollToBottom()
+      }
+
       const appendError = (message: string): void => {
         const row = appendResponse('chat-msg chat-error')
         row.textContent = message
+        scrollToBottom()
+      }
+
+      /** 手动 /compact 的结果行：与自动压缩同一种形态，只是没有 start/end 事件。 */
+      const showManualCompactionResult = (result: {
+        ok?: boolean
+        dropped?: number
+        keepCount?: number
+        beforeTokens?: number
+        afterTokens?: number
+        reason?: string
+      } | undefined): void => {
+        if (result?.ok === false) return
+        const row = createCompactionRow(result?.beforeTokens)
+        row.settled = true
+        row.details.classList.remove('is-running')
+        row.state.innerHTML = CHECK_ICON
+        const lines = [`折叠 ${result?.dropped ?? 0} 条，保留 ${result?.keepCount ?? 0} 条`]
+        if (result?.afterTokens !== undefined) {
+          lines.push(`压缩后估算 ${formatCompactTokens(result.afterTokens)} tokens`)
+        }
+        lines.push('手动 /compact 触发')
+        row.body.append(toolSection('压缩', lines.join('\n'), false))
         scrollToBottom()
       }
 
@@ -2584,7 +2820,11 @@ const plugin: UiPluginDefinition = {
       // ── 流式：文本与思考各一个占位块，最终 message 事件覆盖成完整 Markdown ──
       let streamTextBody: HTMLElement | null = null
       let streamTextRaw = ''
-      let streamReasoning: { body: HTMLElement; preview: HTMLElement } | null = null
+      let streamReasoning: {
+        body: HTMLElement
+        preview: HTMLElement
+        group: ToolGroupView
+      } | null = null
       let streamReasoningRaw = ''
 
       const pendingRender = new WeakMap<HTMLElement, number>()
@@ -2613,9 +2853,13 @@ const plugin: UiPluginDefinition = {
         streamTextRaw = ''
         streamReasoning = null
         streamReasoningRaw = ''
-        if (reasoningStreaming) {
-          reasoningStreaming = false
-          if (activeToolGroup) refreshToolGroup(activeToolGroup)
+        // 思考的「进行中」是分组自己的状态：这里必须关掉当初开启它的那个分组，
+        // 否则「正在思考…」会永远挂在那一段上（旧 bug 就是只刷了当前分组）。
+        const group = reasoningGroup
+        reasoningGroup = null
+        if (group) {
+          group.reasoningStreaming = false
+          refreshToolGroup(group)
         }
       }
 
@@ -2627,6 +2871,7 @@ const plugin: UiPluginDefinition = {
         currentTurn = null
         toolRows.clear()
         toolRowList.length = 0
+        compactionStart = null
         resetToolGroup()
         rail.replaceChildren()
         rail.hidden = true
@@ -2639,14 +2884,26 @@ const plugin: UiPluginDefinition = {
       }
 
       const ensureStreamText = (): HTMLElement => {
-        if (!streamTextBody) streamTextBody = appendAssistant('')
+        if (!streamTextBody) streamTextBody = appendAssistant('', new Date().toISOString())
         return streamTextBody
       }
 
       const ensureStreamReasoning = (): { body: HTMLElement; preview: HTMLElement } => {
         if (!streamReasoning) {
-          reasoningStreaming = true
+          // 上一段思考的「进行中」还没收尾（例如中途换了分组）：先把它关掉，
+          // 否则那个分组上的「正在思考…」会永久挂住。
+          const previous = reasoningGroup
+          reasoningGroup = null
+          if (previous) {
+            previous.reasoningStreaming = false
+            refreshToolGroup(previous)
+          }
           streamReasoning = createReasoning()
+          // 记住是哪个分组在「思考」：结束时要就地把它改回去，
+          // 而不是只刷新当时刚好活跃的那个分组（它可能已经被旁白/下一轮换掉了）。
+          reasoningGroup = streamReasoning.group
+          streamReasoning.group.reasoningStreaming = true
+          refreshToolGroup(streamReasoning.group)
         }
         return streamReasoning
       }
@@ -2662,11 +2919,27 @@ const plugin: UiPluginDefinition = {
         // 宿主注入的消息（回合预算、技能目录、后台命令回执…）只给模型看，一律不画。
         // 绝不能落到 appendUser：它第一句就是 endTurn()，会把正在进行的这一轮当场截断，
         // 过程分组、调用次数、脚注都被切开——看起来就像任务中途自己结束又重新开始。
+        // 压缩摘要例外：它在对话流里留下一行「已压缩上下文」，展开能看 checkpoint 正文。
+        if (hostInjectedKind(message) === 'compaction') {
+          const summary = typeof message.content === 'string'
+            ? message.content.replace(/^\[对话摘要\][^\n]*\n?/u, '').trim()
+            : textOf(message.content)
+          const row = createCompactionRow()
+          row.settled = true
+          row.details.classList.remove('is-running')
+          row.state.innerHTML = CHECK_ICON
+          if (summary) {
+            const body = toolSection('对话摘要', summary, false)
+            row.body.append(body)
+          }
+          return
+        }
         if (hostInjectedKind(message) !== undefined) return
         if (message.role === 'user') {
           register(appendUser(
             typeof message.content === 'string' ? message.content : textOf(message.content),
             message.images ?? [],
+            message.timestamp,
           ), 0)
           return
         }
@@ -2677,7 +2950,7 @@ const plugin: UiPluginDefinition = {
               flushMarkdown(streamTextBody, message.content)
               streamTextBody = null
             } else if (message.content.trim()) {
-              register(appendAssistant(message.content), 0)
+              register(appendAssistant(message.content, message.timestamp), 0)
             }
             resetStream()
             return
@@ -2707,7 +2980,7 @@ const plugin: UiPluginDefinition = {
               } else if (hasToolAfter) {
                 register(appendNarration(block.text), index)
               } else {
-                register(appendAssistant(block.text), index)
+                register(appendAssistant(block.text, message.timestamp), index)
               }
               continue
             }
@@ -2827,7 +3100,9 @@ const plugin: UiPluginDefinition = {
           })
           const text = element('span', 'chat-model-option-text')
           text.textContent = model.name ?? model.id
+          const multiplier = formatModelMultiplier(model.displayMultiplier)
           const hints = [
+            multiplier ? `倍率 ${multiplier}` : '',
             model.contextWindow ? `窗口 ${model.contextWindow}` : '',
             model.maxOutputTokens ? `输出上限 ${model.maxOutputTokens}` : '',
           ].filter(Boolean)
@@ -3110,6 +3385,7 @@ const plugin: UiPluginDefinition = {
         openRevision += 1
         detachView()
         sessionId = null
+        stoppedRunId = null
         resetTodo()
         clearAttachments()
         clearConversation()
@@ -3194,6 +3470,9 @@ const plugin: UiPluginDefinition = {
       })
 
       const offWorkspace = context.events.on('workspace/changed', (payload) => {
+        const changed = payload as { path?: string; root?: string } | undefined
+        const nextRoot = changed?.path ?? changed?.root
+        if (typeof nextRoot === 'string' && nextRoot) workspaceRoot = nextRoot
         openRevision += 1
         if (runId) void bridge?.cancelAgent?.(runId)
         finish()
@@ -3201,8 +3480,7 @@ const plugin: UiPluginDefinition = {
         resetTodo()
         clearAttachments()
         clearConversation()
-        const path = (payload as { path?: string } | undefined)?.path
-        status.textContent = path ? `已切换目标文件夹：${path}` : '已切换目标文件夹'
+        status.textContent = nextRoot ? `已切换目标文件夹：${nextRoot}` : '已切换目标文件夹'
       })
 
       // 文件树右键「添加到对话」：把文件挂到下一个待发送消息上。
@@ -3423,8 +3701,11 @@ const plugin: UiPluginDefinition = {
         reasoningTrigger.disabled = runningState || reasoningSelect.hidden
         if (runningState) closeSelectMenus()
         const model = selectedModel()
-        modelControl.label.textContent = model?.name ?? model?.id ?? '模型'
-        modelTrigger.title = model ? `${providerLabel(model.provider)} / ${model.id}` : '选择厂商与模型'
+        const multiplier = formatModelMultiplier(model?.displayMultiplier)
+        modelControl.label.textContent = `${model?.name ?? model?.id ?? '模型'}${multiplier ? ` ${multiplier}` : ''}`
+        modelTrigger.title = model
+          ? `${providerLabel(model.provider)} / ${model.id}${multiplier ? ` · 倍率 ${multiplier}` : ''}`
+          : '选择厂商与模型'
         modeControl.label.textContent = modeSelect.value === 'creator'
           ? 'Creator'
           : modeSelect.value === 'cli-manager' ? 'CLI Manager' : 'Agent'
@@ -3636,6 +3917,27 @@ const plugin: UiPluginDefinition = {
           return
         }
 
+        if (event.type === 'compaction/start') {
+          // 压缩是「过程」而不是工具：同一种可展开行；但先记成待定，
+          // 等 compaction/end 确认真的压了才显示（每一步都会发 start）。
+          const data = event.data as { estimatedTokens?: number; contextWindow?: number } | undefined
+          beginCompaction(data)
+          return
+        }
+
+        if (event.type === 'compaction/end') {
+          const data = event.data as {
+            compacted?: boolean
+            dropped?: number
+            keepCount?: number
+            estimatedTokens?: number
+            durationMs?: number
+            failed?: boolean
+          } | undefined
+          settleCompactionRow(data)
+          return
+        }
+
         if (event.type === 'tool/result') {
           // 工具结果的 details 只有事件里有（会话回放只保留消息），因此在本轮内就地汇总。
           const data = event.data as { callId?: unknown; ok?: boolean; data?: unknown } | undefined
@@ -3716,11 +4018,70 @@ const plugin: UiPluginDefinition = {
       }
       input.addEventListener('input', autoSize)
 
+      /** /compact 状态行里的 token 计数：1.2k 这种短格式。 */
+      const formatCompactTokens = (value: number): string => {
+        if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+        if (value >= 1000) return `${(value / 1000).toFixed(1)}k`
+        return String(Math.round(value))
+      }
+
+      /**
+       * /compact：让 context-compaction 插件压缩当前会话，然后重读会话视图。
+       * 压缩结果是一条 compaction 事件，回放时与自动压缩走同一条重建路径。
+       */
+      const runCompactCommand = async (): Promise<void> => {
+        if (!sessionId) {
+          status.textContent = '/compact 需要先有一个已开始的会话'
+          return
+        }
+        if (!bridge?.invokePlugin) {
+          status.textContent = '当前宿主不支持插件调用，无法压缩'
+          return
+        }
+        const target = sessionId
+        status.textContent = '正在压缩上下文…'
+        try {
+          const result = await bridge.invokePlugin('context-compaction', 'compact', { sessionId: target }) as {
+            ok?: boolean
+            reason?: string
+            dropped?: number
+            keepCount?: number
+            beforeTokens?: number
+            afterTokens?: number
+          } | undefined
+          if (sessionId !== target) return
+          if (result?.ok === false) {
+            status.textContent = `压缩未执行：${result.reason ?? '未知原因'}`
+            return
+          }
+          await openSession(target, undefined, true)
+          // 手动压缩也留一条和自动压缩同形态的过程行：重读会话后画面已清空，
+          // 这条行就是这次 /compact 在对话流里的可见记录。
+          showManualCompactionResult(result)
+          const before = result?.beforeTokens
+          const after = result?.afterTokens
+          const detail = typeof before === 'number' && typeof after === 'number'
+            ? `（${formatCompactTokens(before)} → ${formatCompactTokens(after)} tokens）`
+            : ''
+          status.textContent = `已压缩上下文：折叠 ${result?.dropped ?? 0} 条，保留 ${result?.keepCount ?? 0} 条${detail}`
+        } catch (error) {
+          status.textContent = `/compact 失败: ${error instanceof Error ? error.message : String(error)}`
+        }
+      }
+
       form.addEventListener('submit', (event) => {
         event.preventDefault()
         if (runningState || !bridge?.runAgent) return
         const prompt = input.value.trim()
         if (!prompt) return
+
+        // /compact：不发给模型，直接让 context-compaction 插件把当前会话压成 checkpoint。
+        if (/^\/compact(\s|$)/u.test(prompt)) {
+          input.value = ''
+          autoSize()
+          void runCompactCommand()
+          return
+        }
 
         // 附件：图片随请求发 image parts；文件与文件夹以路径清单交给模型浏览。
         const filePaths = attachments
@@ -3786,6 +4147,12 @@ const plugin: UiPluginDefinition = {
                 context.events.emit('session/opened', { id })
                 void bridge?.setLastSessionId?.(id)
                 void refreshTodo()
+              } else if (sessionId === null && stoppedRunId === currentRun) {
+                // 中途点了停止：画面已经解绑（runId 归 null），但这一轮确实写进了该会话。
+                // 不回填的话下一条消息会另起新会话，之前的上下文就断了。
+                // 只认刚被停掉的那条 run，避免它迟到的结果污染用户新开的会话。
+                sessionId = id
+                void bridge?.setLastSessionId?.(id)
               }
             }
             // 已经切到别的会话：本轮继续在后台跑，收尾交给事件，不动当前画面。
@@ -3819,6 +4186,13 @@ const plugin: UiPluginDefinition = {
       stop.addEventListener('click', () => {
         const currentRun = runId
         if (!currentRun) return
+        stoppedRunId = currentRun
+        const stopped = chatRuns.get(currentRun)
+        // 停止会立刻解绑画面，之后就没有人来回填 sessionId 了；这里先记下已有值。
+        if (sessionId === null && stopped?.sessionId) {
+          sessionId = stopped.sessionId
+          void bridge?.setLastSessionId?.(stopped.sessionId)
+        }
         void bridge?.cancelAgent?.(currentRun)
         appendNotice('已停止。')
         finish()
@@ -3848,6 +4222,22 @@ const plugin: UiPluginDefinition = {
         status.textContent = `无法打开链接: ${compact(href, 60)}`
       }
       column.addEventListener('click', onLinkClick)
+
+      // 文件链接的绝对路径悬停提示依赖当前工作区根路径；异步取一次，回来后补标已渲染的链接。
+      const annotateRenderedLinks = (): void => {
+        if (!workspaceRoot) return
+        for (const md of column.querySelectorAll('.md')) annotateFileLinks(md as HTMLElement)
+      }
+      const syncWorkspaceRoot = async (): Promise<void> => {
+        try {
+          const info = await bridge?.workspace?.get?.()
+          if (info?.path) workspaceRoot = info.path
+        } catch {
+          // 取不到就退回原样显示
+        }
+        annotateRenderedLinks()
+      }
+      void syncWorkspaceRoot()
 
       sync()
       void loadModels()

@@ -14,6 +14,7 @@ import {
   type LlmRequest,
   type LlmStreamChunk,
   type LlmUsage,
+  type LlmImagePart,
 } from '@sigma-plus/core'
 import { modelInfoOf, type ResolvedRoute } from './config.ts'
 
@@ -202,9 +203,12 @@ export class OpenAiAdapter implements LlmProviderAdapter {
     const compat = this.#route.compat
     // 同一个服务端点下，不同模型的上限字段名和思考参数可能不同。
     const modelConfig = this.#route.models.find((item) => item.id === model.id)
+    const wireMessages = compat.imageInLastMessageOnly
+      ? hoistImagesToLastUser(request.messages)
+      : request.messages
     const body: Record<string, unknown> = {
       model: model.id,
-      messages: serializeMessages(request.messages, compat, modelConfig?.reasoningHistoryField),
+      messages: serializeMessages(wireMessages, compat, modelConfig?.reasoningHistoryField),
       stream: true,
     }
     if (request.tools.length > 0) {
@@ -243,6 +247,37 @@ export class OpenAiAdapter implements LlmProviderAdapter {
 
     return body
   }
+}
+
+/**
+ * 部分上游只识别请求最后一条消息里的图片，历史消息里的图片会被静默丢弃。
+ * 这里把历史带图消息的图片合并到最后一条 user 消息，并在原消息留下文字说明，
+ * 让模型仍能拿到图片。最后一条不是 user（例如工具结果）时不处理，
+ * 避免把 user 消息插进工具调用批次导致上游 400。
+ */
+export function hoistImagesToLastUser(messages: readonly LlmMessage[]): LlmMessage[] {
+  const lastIndex = messages.length - 1
+  const last = messages[lastIndex]
+  if (!last || last.role !== 'user') return [...messages]
+
+  const moved: LlmImagePart[] = []
+  const output = messages.map((message, index) => {
+    if (index === lastIndex || message.role !== 'user') return message
+    const images = (message.images ?? []).filter((image) => image.data)
+    if (images.length === 0) return message
+    moved.push(...images)
+    return {
+      ...message,
+      content: `${message.content}\n[此前的 ${images.length} 张图片已随最新一条消息一并发送]`.trim(),
+      images: undefined,
+    }
+  })
+  if (moved.length === 0) return output
+
+  const lastUser = output[lastIndex]
+  if (!lastUser || lastUser.role !== 'user') return output
+  output[lastIndex] = { ...lastUser, images: [...(lastUser.images ?? []), ...moved] }
+  return output
 }
 
 export function serializeMessages(

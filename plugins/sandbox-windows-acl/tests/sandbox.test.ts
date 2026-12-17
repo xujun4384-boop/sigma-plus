@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process'
 import test from 'node:test'
 import {
   Kernel,
+  SELF_WORKSPACE_TAG_FILE,
   createLogger,
   type ToolDefinition,
   type ToolExecutionContext,
@@ -197,6 +198,41 @@ test('启用沙箱插件后 shell 工具无法写工作区之外', { skip: !WIND
     await kernel.dispose()
     await rm(home, { recursive: true, force: true }).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true }).catch(() => undefined)
+    await rm(outside, { recursive: true, force: true }).catch(() => undefined)
+  }
+})
+
+test('工作区带自身目录标签时沙箱自动退出，不限制写入', { skip: !WINDOWS }, async () => {
+  const home = await makeDir('sigma-sandbox-self-home-')
+  const selfRoot = await makeDir('sigma-sandbox-self-root-')
+  const outside = await makeDir('sigma-sandbox-self-out-')
+  const projectRoot = process.cwd()
+  const profilePath = join(home, 'profile.json')
+  await writeFile(join(selfRoot, SELF_WORKSPACE_TAG_FILE), '{}\n', 'utf8')
+  await writeFile(profilePath, JSON.stringify({
+    plugins: [
+      { id: 'tool-shell', path: join(projectRoot, 'plugins', 'tool-shell') },
+      { id: 'sandbox-windows-acl', path: join(projectRoot, 'plugins', 'sandbox-windows-acl') },
+    ],
+  }), 'utf8')
+
+  const kernel = await Kernel.create({ projectRoot: selfRoot, profilePath, homeDir: home, logger })
+  await kernel.load()
+  try {
+    const shell = kernel.tools.get('shell') as ToolDefinition<Record<string, unknown>> | undefined
+    assert.ok(shell)
+
+    const outsideFile = join(outside, 'outside.txt')
+    const result = await shell.execute({
+      command: `node -e "require('fs').writeFileSync(process.argv[1], 'outside')" ${JSON.stringify(outsideFile)}`,
+      waitMs: 60_000,
+    }, execFor(selfRoot))
+    assert.equal(result.ok, true)
+    assert.equal(existsSync(outsideFile), true)
+  } finally {
+    await kernel.dispose()
+    await rm(home, { recursive: true, force: true }).catch(() => undefined)
+    await rm(selfRoot, { recursive: true, force: true }).catch(() => undefined)
     await rm(outside, { recursive: true, force: true }).catch(() => undefined)
   }
 })

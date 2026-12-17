@@ -671,3 +671,45 @@ test('压缩钩子把历史折叠成摘要并落盘，回放一致', async () =>
     await kernel.dispose()
   }
 })
+
+test('压缩事务的起点与终点成对落盘，且终点带结果事实', async () => {
+  const { kernel, home } = await makeKernel({ turns: [{ text: '完成' }] })
+
+  try {
+    const hooks = kernel.ctx.require<LoopHooks>('loop-hooks')
+    const registration = hooks.compact({
+      name: 'test-compact',
+      compact: ({ turn }) => (turn === 0 ? { summary: '前面的对话摘要', keepCount: 1 } : undefined),
+    })
+
+    try {
+      const agent = kernel.ctx.require<Agent>('agent')
+      const result = await agent.run({ prompt: '你好', cwd: home })
+      const events = await kernel.sessions.read(result.sessionId)
+
+      const starts = events.filter((event) => event.type === 'compaction/start')
+      const ends = events.filter((event) => event.type === 'compaction/end')
+      assert.ok(starts.length > 0)
+      assert.equal(starts.length, ends.length, '起点与终点必须成对')
+
+      const compacted = ends.find((event) => (event.data as { compacted?: boolean }).compacted === true)
+      assert.ok(compacted, '应当有一条 compaction/end 标记 compacted=true')
+      const data = compacted.data as { dropped?: number; keepCount?: number; durationMs?: number }
+      assert.ok((data.dropped ?? -1) >= 0)
+      assert.ok((data.keepCount ?? -1) >= 0)
+      assert.equal(typeof data.durationMs, 'number')
+
+      // 每个终点都要带明确的 compacted 布尔值，界面据此决定「显示成已压缩」还是「不显示」。
+      for (const event of ends) {
+        assert.equal(typeof (event.data as { compacted?: unknown }).compacted, 'boolean')
+      }
+
+      // 新事件不参与消息重建：回放结果仍与 loop 消息一致。
+      assert.deepEqual(replayMessages(events), result.messages)
+    } finally {
+      await registration.dispose()
+    }
+  } finally {
+    await kernel.dispose()
+  }
+})

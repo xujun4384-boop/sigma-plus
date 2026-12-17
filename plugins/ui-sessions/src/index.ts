@@ -248,7 +248,11 @@ const plugin: UiPluginDefinition = {
 
         const title = document.createElement('span')
         title.className = 'sessions-title'
-        title.textContent = session.title || session.id.slice(0, 8)
+        const sessionTitle = session.title || session.id.slice(0, 8)
+        title.textContent = sessionTitle
+        // 列宽不够时标题会被截断，悬停显示完整会话名称。
+        title.title = sessionTitle
+        button.title = sessionTitle
 
         const titleRow = document.createElement('span')
         titleRow.className = 'sessions-title-row'
@@ -358,7 +362,9 @@ const plugin: UiPluginDefinition = {
           button.dataset.sessionId = hit.id
           const title = document.createElement('span')
           title.className = 'sessions-title'
-          title.textContent = hit.title || hit.id.slice(0, 8)
+          const hitTitle = hit.title || hit.id.slice(0, 8)
+          title.textContent = hitTitle
+          title.title = hitTitle
           button.append(title)
           if (scope === 'global') {
             const path = document.createElement('span')

@@ -29,6 +29,10 @@ export interface SessionEventTypes {
   toolResult: 'tool/result'
   retry: 'llm/retry'
   compaction: 'compaction'
+  /** 压缩事务的起点：压缩开始（可能耗时一次 LLM 调用），界面据此显示「正在压缩」。 */
+  compactionStart: 'compaction/start'
+  /** 压缩事务的终点：compacted=false 表示这次检查后没有压缩。 */
+  compactionEnd: 'compaction/end'
   turnEnd: 'turn/end'
   error: 'error'
 }
@@ -42,6 +46,8 @@ export const SESSION_EVENT: SessionEventTypes = {
   toolResult: 'tool/result',
   retry: 'llm/retry',
   compaction: 'compaction',
+  compactionStart: 'compaction/start',
+  compactionEnd: 'compaction/end',
   turnEnd: 'turn/end',
   error: 'error',
 }
@@ -89,6 +95,33 @@ export function replayMessages(events: readonly SessionEvent[]): LlmMessage[] {
     if (typeof data?.summary !== 'string') continue
     const keepCount = typeof data.keepCount === 'number' ? data.keepCount : 0
     messages.splice(0, messages.length, ...applyCompaction(messages, { summary: data.summary, keepCount }))
+  }
+  return messages
+}
+
+export type SessionMessage = LlmMessage & { timestamp?: string }
+
+/**
+ * 会话界面专用的回放：保留模型消息原样，只在界面副本上附加事件时间。
+ * 不把 timestamp 写进 LlmMessage，避免它随后被当成模型协议字段继续传递。
+ */
+export function replaySessionMessages(events: readonly SessionEvent[]): SessionMessage[] {
+  const messages: SessionMessage[] = []
+  for (const event of events) {
+    if (event.type === SESSION_EVENT.message) {
+      const data = event.data as { message?: LlmMessage } | undefined
+      if (data?.message) messages.push({ ...data.message, timestamp: event.ts })
+      continue
+    }
+    if (event.type !== SESSION_EVENT.compaction) continue
+
+    const data = event.data as { summary?: unknown; keepCount?: unknown } | undefined
+    if (typeof data?.summary !== 'string') continue
+    const keepCount = typeof data.keepCount === 'number' ? data.keepCount : 0
+    const compacted = applyCompaction(messages, { summary: data.summary, keepCount })
+    messages.splice(0, messages.length, ...compacted.map((message) => (
+      message.source?.kind === 'compaction' ? { ...message, timestamp: event.ts } : message
+    )))
   }
   return messages
 }

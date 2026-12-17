@@ -172,6 +172,19 @@ test('OpenAI 未收录模型用 route 兜底能力，不声明思考档位', () 
   assert.equal(info.id, 'some-new-model')
 })
 
+test('OpenAI 模型倍率进入模型信息，0 也表示免费', () => {
+  const adapter = new OpenAiAdapter(makeRoute({
+    models: [
+      { id: 'free', displayMultiplier: 0 },
+      { id: 'paid', displayMultiplier: 0.3 },
+      { id: 'unknown' },
+    ],
+  }), makeCredentials())
+  assert.equal(adapter.resolveModel('free').displayMultiplier, 0)
+  assert.equal(adapter.resolveModel('paid').displayMultiplier, 0.3)
+  assert.equal(adapter.resolveModel('unknown').displayMultiplier, undefined)
+})
+
 test('基址没有版本段时自动补 /v1（DeepSeek / Kimi 这类写法）', async () => {
   const urls: string[] = []
   const adapter = new OpenAiAdapter(makeRoute({ baseUrl: 'https://api.deepseek.com' }), makeCredentials(), (async (

@@ -470,6 +470,9 @@ const plugin: UiPluginDefinition = {
         const name = document.createElement('span')
         name.className = 'ft-name'
         name.textContent = entry.name
+        // 列宽不够时名称会被截断，悬停显示完整名称。
+        row.title = entry.name
+        name.title = entry.name
         row.append(name)
         row.addEventListener('click', () => {
           setActive(openPath)
@@ -507,6 +510,9 @@ const plugin: UiPluginDefinition = {
         const name = document.createElement('span')
         name.className = 'ft-name'
         name.textContent = entry.name
+        // 列宽不够时名称会被截断，悬停显示完整名称。
+        summary.title = entry.name
+        name.title = entry.name
         summary.append(chevron.firstElementChild as HTMLElement, icon, name)
 
         const children = document.createElement('div')
@@ -662,6 +668,7 @@ const plugin: UiPluginDefinition = {
         const headName = document.createElement('span')
         headName.className = 'ft-menu-name'
         headName.textContent = target.name
+        headName.title = target.name
         const headKind = document.createElement('span')
         headKind.className = 'ft-badge'
         headKind.textContent = target.kind === 'file' ? '文件' : target.kind === 'dir' ? '文件夹' : '根目录'
@@ -1140,9 +1147,11 @@ const plugin: UiPluginDefinition = {
           name.className = 'ft-hit-name'
           if (hit.byName) highlightInto(name, hit.name, searchInput.value.trim())
           else name.textContent = hit.name
+          name.title = hit.name
           const path = document.createElement('span')
           path.className = 'ft-hit-path'
           path.textContent = hit.display
+          path.title = hit.display
           headRow.append(name, path)
           row.append(headRow)
 

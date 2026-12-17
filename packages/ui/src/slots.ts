@@ -51,6 +51,8 @@ export interface UiFileContent {
 export interface UiAgentEvent {
   type: string
   data: unknown
+  /** 事件落盘时间（ISO），实时消息用它显示与历史一致的时间。 */
+  ts?: string
 }
 
 export interface UiAgentEventEnvelope {
@@ -173,6 +175,8 @@ export interface UiModelInfo {
   name?: string
   contextWindow?: number
   maxOutputTokens?: number
+  /** 仅用于模型选择器展示的倍率；0 表示免费。 */
+  displayMultiplier?: number
   reasoningEfforts?: readonly string[]
   defaultReasoning?: string
 }
@@ -225,6 +229,8 @@ export interface UiActiveRun {
 }
 
 export interface UiSessionMessage {
+  /** 对应消息事件的 ISO 时间；仅供界面展示，不属于模型消息。 */
+  timestamp?: string
   role?: string
   content?: string | Array<{ type?: string; text?: string; id?: string; name?: string; arguments?: string }>
   isError?: boolean
