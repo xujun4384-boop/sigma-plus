@@ -1,4 +1,4 @@
-package com.sigma.plus.pad.data
+﻿package com.sigma.plus.pad.data
 
 import android.content.Context
 import android.util.Base64
@@ -36,6 +36,8 @@ class RemoteRepository(
         const val MAX_IDLE_CHATS = 6
         /** 记住最近删掉的会话，挡住晚到的历史回包把卡片挂回去。 */
         const val MAX_DELETED_MEMORY = 50
+        /** 每次从宿主取多少轮：初次打开与向上翻页用的是同一个步长。 */
+        const val PAGE_TURNS = 4
     }
 
     private val appContext = context.applicationContext
@@ -674,19 +676,29 @@ class RemoteRepository(
     /**
      * 读一次历史并合并进指定会话。
      * revision 非空时只在「还是同一个打开请求」时落地；读取失败也绝不覆盖已有现场。
+     *
+     * 只取最近 PAGE_TURNS 轮：轮数一多的会话整份拉回来会卡很久，
+     * 更早的内容交给 loadOlder() 让用户滑到顶时再按页取。
      */
     private suspend fun readInto(key: String, id: String, revision: Long?) {
         try {
             val result = client.rpc(
                 Methods.SESSIONS_READ,
-                buildJsonObject { put("sessionId", id) },
+                buildJsonObject {
+                    put("sessionId", id)
+                    put("limitTurns", PAGE_TURNS)
+                },
             ) as? JsonObject
             val events = result?.arr("events") ?: JsonArray(emptyList())
             if (revision != null && revision != openRevision) return
             // 回包晚于删除：这个会话已经被删掉了，别把现场写回去。
             if (isDeleted(id)) return
             refreshActiveRuns()
-            mergeHistory(key, parseHistory(id, events), _activeRuns.value.firstOrNull { it.sessionId == id })
+            val history = parseHistory(id, events).copy(
+                hasMore = result?.bool("hasMore") == true,
+                oldestSeq = result?.long("oldestSeq") ?: 0L,
+            )
+            mergeHistory(key, history, _activeRuns.value.firstOrNull { it.sessionId == id })
             refreshArtifacts(id)
         } catch (error: Exception) {
             if (revision != null && revision != openRevision) return
@@ -730,9 +742,73 @@ class RemoteRepository(
                     streamingReasoning = run.streamingReasoning,
                     lastSeq = maxOf(current.lastSeq, restored.lastSeq),
                 )
+                // 已经向上翻过页：整份替换会把更早的轮次丢掉，把已经加载的前缀接回去。
+                current.turns.size > restored.turns.size -> {
+                    val extra = current.turns.size - restored.turns.size
+                    val prefix = current.turns.take(extra)
+                    restored.copy(
+                        turns = prefix + restored.turns,
+                        lastSeq = maxOf(current.lastSeq, restored.lastSeq),
+                    )
+                }
                 else -> restored.copy(lastSeq = maxOf(current.lastSeq, restored.lastSeq))
             }
             chats + (key to merged)
+        }
+    }
+
+    /**
+     * 向上翻一页更早的历史。
+     *
+     * 只取「oldestSeq 之前」的那几轮，解析后 prepend 到现有 turns 前面；
+     * 不复用 applyEvent 的实时水位（它会把 seq 更小的事件当重复丢掉）。
+     */
+    suspend fun loadOlder() {
+        val key = _boundKey.value ?: return
+        val chat = _chats.value[key] ?: return
+        val id = chat.sessionId ?: return
+        if (!chat.hasMore || chat.loadingOlder) return
+        updateChat(key) { it.copy(loadingOlder = true) }
+        try {
+            val result = client.rpc(
+                Methods.SESSIONS_READ,
+                buildJsonObject {
+                    put("sessionId", id)
+                    put("limitTurns", PAGE_TURNS)
+                    put("beforeSeq", chat.oldestSeq)
+                },
+            ) as? JsonObject
+            if (isDeleted(id)) return
+            val events = result?.arr("events") ?: JsonArray(emptyList())
+            val hasMore = result?.bool("hasMore") == true
+            val oldestSeq = result?.long("oldestSeq") ?: chat.oldestSeq
+            val page = parseHistory(id, events)
+            mergeOlder(key, page.turns, hasMore, oldestSeq)
+        } catch (error: Exception) {
+            Log.w(TAG, "加载更早历史失败: ${error.message}")
+            updateChat(key) { it.copy(loadingOlder = false) }
+        }
+    }
+
+    /** 把更早的一页接到前面，并给这些轮重新分配不会和现有轮重复的 key。 */
+    private fun mergeOlder(key: String, older: List<ChatTurn>, hasMore: Boolean, oldestSeq: Long) {
+        if (older.isEmpty()) {
+            updateChat(key) { it.copy(loadingOlder = false, hasMore = hasMore) }
+            return
+        }
+        updateChat(key) { current ->
+            val existing = current.turns
+            val minKey = existing.minOfOrNull { it.key } ?: 1L
+            // 更早的轮用「比现有最小 key 还小」的连续值：新轮仍按 lastKey+1 递增，不会撞。
+            val rebased = older.mapIndexed { index, turn ->
+                turn.copy(key = minKey - older.size + index)
+            }
+            current.copy(
+                turns = rebased + existing,
+                hasMore = hasMore,
+                loadingOlder = false,
+                oldestSeq = oldestSeq,
+            )
         }
     }
 
@@ -1485,7 +1561,10 @@ class RemoteRepository(
         } else {
             chat
         }
-        var turn = opened.turns.last().copy(calls = opened.turns.last().calls + 1)
+        var turn = opened.turns.last().copy(
+            calls = opened.turns.last().calls + 1,
+            respondedAt = at,
+        )
         for (block in assistantBlocks(message)) {
             turn = when (block) {
                 is AssistantBlock.Reasoning -> turn.copy(steps = turn.steps + ChatStep.Reasoning(block.text))

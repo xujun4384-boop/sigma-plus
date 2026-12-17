@@ -167,6 +167,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.openSession(id) }
     }
 
+    /** 滑到顶 / 点了顶部入口时取更早的一页。 */
+    fun loadOlder() {
+        viewModelScope.launch { repository.loadOlder() }
+    }
+
     fun newChat() {
         repository.newChat()
     }

@@ -226,6 +226,7 @@ fun AppRoot(initialLink: String? = null, onPaired: () -> Unit = {}) {
                     onQuestion = vm::answerQuestion,
                     onDownload = vm::downloadArtifact,
                     onOpenArtifact = vm::openArtifact,
+                    onLoadOlder = vm::loadOlder,
                 )
             }
             val sessionsContent: @Composable () -> Unit = {

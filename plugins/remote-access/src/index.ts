@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import type {
@@ -8,6 +9,7 @@ import type {
   CredentialStore,
   JsonSchema,
   KernelPaths,
+  LlmMessage,
   LlmRouter,
   PluginRpcRegistry,
   SessionEvent,
@@ -861,6 +863,39 @@ function parseQuestionReply(value: unknown): UserQuestionReply | undefined {
   return { answers }
 }
 
+/**
+ * 会话列表的静态部分（与「谁在看」「是否有未读」无关）按文件 mtime 缓存。
+ *
+ * 手机端每收到一轮 turn/end 都会 refreshSessions()，而这里要扫上百个会话文件；
+ * 每次全量 read + replayMessages 会让「列表刷新」比「打开会话」还慢。
+ * 只缓存能由日志本身决定、不随运行状态变化的部分；状态与未读每次现算。
+ */
+interface SessionListCacheEntry {
+  mtimeMs: number
+  size: number
+  meta: SessionMetaLike
+  title: string
+  updatedAt: string
+  turnCount: number
+  /** 最近一轮的判定结果来自事件本身，运行中与否在缓存之外叠加。 */
+  status: SessionTurnStatus
+  /** 上次算未读时用的阅读位置；位置没变就不用重读会话。 */
+  unreadAt?: string
+  unreadCount: number
+}
+
+/** 列表只需要 meta 的这几个字段；其余字段原样忽略。 */
+interface SessionMetaLike {
+  cwd?: unknown
+  model?: unknown
+  provider?: unknown
+  parentSessionId?: unknown
+  title?: unknown
+}
+
+const sessionListCache = new Map<string, SessionListCacheEntry>()
+const SESSION_LIST_CACHE_LIMIT = 800
+
 async function listSessions(
   sessions: SessionStore,
   workspace: WorkspaceService,
@@ -876,36 +911,83 @@ async function listSessions(
   const unreadSince = unread ? await unread.unreadSince() : undefined
   const ids = await sessions.list()
   const items: SessionSummary[] = []
+  const cacheDir = sessions.dir
 
   for (const id of ids.slice(0, 400)) {
-    let events: SessionEvent[]
+    const file = join(cacheDir, `${id}.jsonl`)
+    let signature: { mtimeMs: number; size: number }
     try {
-      events = await sessions.read(id)
+      const info = await stat(file)
+      signature = { mtimeMs: info.mtimeMs, size: info.size }
     } catch {
+      sessionListCache.delete(file)
       continue
     }
-    if (events.length === 0) continue
-    const meta = sessionMeta(events)
-    if (!meta) continue
+    let entry = sessionListCache.get(file)
+    if (!entry || entry.mtimeMs !== signature.mtimeMs || entry.size !== signature.size) {
+      let events: SessionEvent[]
+      try {
+        events = await sessions.read(id)
+      } catch {
+        continue
+      }
+      if (events.length === 0) continue
+      const meta = sessionMeta(events)
+      if (!meta) continue
+      const last = events[events.length - 1]
+      entry = {
+        mtimeMs: signature.mtimeMs,
+        size: signature.size,
+        meta: meta as SessionMetaLike,
+        title: sessionTitle(events),
+        updatedAt: last?.ts ?? events[0]?.ts ?? new Date().toISOString(),
+        turnCount: countTurns(events),
+        status: sessionTurnStatus(events),
+        unreadCount: 0,
+      }
+      sessionListCache.set(file, entry)
+    }
+    const meta = entry.meta
     const cwd = meta.cwd
     if (typeof cwd !== 'string' || !cwd) continue
     if (!roots.some((root) => pathKey(cwd) === root)) continue
     if (typeof meta.parentSessionId === 'string' && meta.parentSessionId) continue
-    const last = events[events.length - 1]
-    const updatedAt = last?.ts ?? events[0]?.ts ?? new Date().toISOString()
     const readAt = unread ? unread.readAt(id) ?? unreadSince : undefined
+    // 未读数只在 readAt 变化时才需要重算：readAt 没变时直接沿用上次结果，
+    // 否则每刷新一次列表又要重读全部会话。
+    let unreadCount = 0
+    if (readAt !== undefined) {
+      if (entry.unreadAt === readAt) {
+        unreadCount = entry.unreadCount
+      } else {
+        try {
+          unreadCount = countUnreadReplies(await sessions.read(id), readAt)
+        } catch {
+          unreadCount = 0
+        }
+        entry.unreadAt = readAt
+        entry.unreadCount = unreadCount
+      }
+    }
     items.push({
       id,
-      title: sessionTitle(events),
-      updatedAt,
-      updatedAtLabel: formatSessionTime(updatedAt),
-      turnCount: countTurns(events),
-      messageCount: countTurns(events),
-      status: runningSessions.has(id) ? 'running' : sessionTurnStatus(events),
-      unreadCount: countUnreadReplies(events, readAt),
+      title: entry.title,
+      updatedAt: entry.updatedAt,
+      updatedAtLabel: formatSessionTime(entry.updatedAt),
+      turnCount: entry.turnCount,
+      messageCount: entry.turnCount,
+      status: runningSessions.has(id) ? 'running' : entry.status,
+      unreadCount,
       ...(typeof meta.model === 'string' ? { model: meta.model } : {}),
       ...(typeof meta.provider === 'string' ? { provider: meta.provider } : {}),
     })
+  }
+  // 缓存不能无限长：会话删掉 / 换工作区后旧条目要能被淘汰。
+  if (sessionListCache.size > SESSION_LIST_CACHE_LIMIT) {
+    const keep = new Set(ids.slice(0, 400).map((id) => join(cacheDir, `${id}.jsonl`)))
+    for (const key of [...sessionListCache.keys()]) {
+      if (!keep.has(key)) sessionListCache.delete(key)
+    }
   }
 
   // 运行中的会话置顶，其余按更新时间：并行的任务不会被翻页挤掉。
@@ -934,7 +1016,78 @@ async function readSession(sessions: SessionStore, params: unknown): Promise<unk
   assertSessionId(id)
   const events = await sessions.read(id)
   if (events.length === 0) throw new RemoteError(ERROR_CODE.notFound, '会话不存在')
-  return { id, events }
+  const limitTurns = clampInt(data.limitTurns, 0, 0, 200)
+  // 旧版手机端不传 limitTurns：保持原样返回全部事件，行为不变。
+  if (limitTurns <= 0) return { id, events }
+  return { id, ...sliceSessionEvents(id, events, limitTurns, typeof data.beforeSeq === 'number' ? data.beforeSeq : undefined) }
+}
+
+/**
+ * 按「轮」裁剪会话事件，供手机端分页加载。
+ *
+ * 轮界是「人类输入那条 message 事件」：loop 先写 user 消息再写 turn/start，
+ * 所以从它切才不会把一轮拆开（工具结果、过程旁白都跟在后面）。
+ * 头部永远带上 session/meta 与 system 消息，标题、cwd、上下文窗口靠它们。
+ */
+export function sliceSessionEvents(
+  id: string,
+  events: readonly SessionEvent[],
+  limitTurns: number,
+  beforeSeq?: number,
+): { events: SessionEvent[]; hasMore: boolean; oldestSeq: number; totalTurns: number } {
+  const head: SessionEvent[] = []
+  const turnStarts: number[] = []
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]
+    if (!event) continue
+    if (event.type === 'session/meta') {
+      head.push(event)
+      continue
+    }
+    if (event.type === 'message') {
+      const message = (event.data as { message?: LlmMessage } | undefined)?.message
+      if (message?.role === 'system') {
+        head.push(event)
+        continue
+      }
+      if (message && isHumanMessage(message)) turnStarts.push(index)
+    }
+  }
+
+  const totalTurns = turnStarts.length
+  // 没有人类轮次（只有系统注入）时退回「全部事件」，不至于给手机一张空屏。
+  if (totalTurns === 0) {
+    return { events: [...events], hasMore: false, oldestSeq: events[0]?.seq ?? 0, totalTurns: 0 }
+  }
+
+  // beforeSeq 指向「已加载的最早一条事件」，只取它之前的轮；不传表示取最新的。
+  // 它之前已经没有完整轮（游标越界或就在第一轮）时返回最新一页，不返回空页。
+  let endTurn = totalTurns
+  if (beforeSeq !== undefined) {
+    const index = turnStarts.findIndex((start) => (events[start]?.seq ?? 0) >= beforeSeq)
+    if (index > 0) endTurn = index
+  }
+  const startTurn = Math.max(0, endTurn - limitTurns)
+  const firstIndex = turnStarts[startTurn]
+  const endIndex = endTurn < totalTurns ? turnStarts[endTurn] : events.length
+  const body = firstIndex === undefined ? [] : events.slice(firstIndex, endIndex)
+  const headSeq = new Set(head.map((event) => event.seq))
+  const merged = [...head, ...body.filter((event) => !headSeq.has(event.seq))]
+  return {
+    events: merged,
+    hasMore: startTurn > 0,
+    oldestSeq: body[0]?.seq ?? events[0]?.seq ?? 0,
+    totalTurns,
+  }
+}
+
+/** loop 写进日志的用户消息：宿主注入的（摘要、预算、回执）不算一轮。 */
+function isHumanMessage(message: LlmMessage): boolean {
+  if (message.role !== 'user') return false
+  if (message.source?.kind !== undefined) return false
+  const text = typeof message.content === 'string' ? message.content : ''
+  if (!text.trim()) return false
+  return !/^\s*\[(?:后台命令已结束|命令已结束)\]/u.test(text)
 }
 
 /** 删除会话后广播：任何一端删的，另一端列表都要立刻同步。 */
@@ -1104,8 +1257,12 @@ function sessionTitle(events: readonly SessionEvent[]): string {
     if (event.type !== 'message' || !isRecord(event.data)) continue
     const message = event.data.message
     if (!isRecord(message) || message.role !== 'user') continue
+    // 与桌面 sessionTitleFromEvents 同一口径：带 source 的注入消息（压缩摘要、回合预算、
+    // 后台回执）不是人类输入，不能当标题；否则被压缩过的会话标题都会变成 [对话摘要]。
+    const source = message.source
+    if (isRecord(source) && typeof source.kind === 'string' && source.kind !== 'user') continue
     const text = messageText(message)
-    if (text) return truncate(text, 80)
+    if (text && !/^\s*\[(?:后台命令已结束|命令已结束)\]/u.test(text)) return truncate(text, 80)
   }
   return '新会话'
 }

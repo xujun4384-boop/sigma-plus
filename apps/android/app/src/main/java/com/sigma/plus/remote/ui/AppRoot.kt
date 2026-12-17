@@ -342,6 +342,7 @@ fun AppRoot(initialLink: String? = null) {
                     onQuestion = vm::answerQuestion,
                     onDownload = vm::downloadArtifact,
                     onOpenArtifact = vm::openArtifact,
+                    onLoadOlder = vm::loadOlder,
                 )
                 Screen.AddHost -> PairingScreen(
                     pairing = pairing,

@@ -287,6 +287,8 @@ data class ChatTurn(
     val user: String = "",
     val steps: List<ChatStep> = emptyList(),
     val response: String = "",
+    /** 最终回答的事件时间；与 startedAt 分开，回答可能跨越多分钟。 */
+    val respondedAt: Long? = null,
     /** 模型调用次数：每条 assistant 消息对应一次调用。 */
     val calls: Int = 0,
     val startedAt: Long = 0L,
@@ -311,6 +313,12 @@ data class ChatState(
     val lastSeq: Long = 0,
     val loading: Boolean = false,
     val error: String? = null,
+    /** 更早的历史还没取完：界面据此显示「加载更早」入口并允许向上翻页。 */
+    val hasMore: Boolean = false,
+    /** 正在取更早的一页；同一时刻只允许一个请求在飞。 */
+    val loadingOlder: Boolean = false,
+    /** 已加载窗口里最早那条事件的 seq，作为下一次向上翻页的游标。 */
+    val oldestSeq: Long = 0,
 )
 
 /** assistant 消息的内容块：文本后面还有 toolCall 的，是过程旁白而不是最终回答。 */

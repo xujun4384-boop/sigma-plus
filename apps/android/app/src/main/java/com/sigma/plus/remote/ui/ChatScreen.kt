@@ -1,4 +1,4 @@
-package com.sigma.plus.remote.ui
+﻿package com.sigma.plus.remote.ui
 
 import android.annotation.SuppressLint
 import android.webkit.WebResourceError
@@ -83,6 +83,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -139,12 +140,32 @@ import com.sigma.plus.remote.data.toolLabelOf
 import com.sigma.plus.remote.data.toolSummary
 import com.sigma.plus.remote.data.toolTitle
 import com.sigma.plus.remote.data.verb
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /** 手机上一条消息最多带几个附件：与桌面端保持一致的量级。 */
-private const val MAX_PHONE_ATTACHMENTS = 8/** 分享文本里的首条 http(s) 链接；没有就按纯文本预览。 */
+private const val MAX_PHONE_ATTACHMENTS = 8
+
+/** 聊天消息保留日期与时分；同年不重复年份，跨年保留年份。 */
+private val chatDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
+private val chatDateWithYearFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.CHINA)
+
+private fun chatTimestamp(timestamp: Long?): String {
+    if (timestamp == null || timestamp <= 0L) return ""
+    val zone = ZoneId.systemDefault()
+    val date = Instant.ofEpochMilli(timestamp).atZone(zone)
+    val formatter = if (date.year == java.time.LocalDate.now(zone).year) {
+        chatDateFormatter
+    } else {
+        chatDateWithYearFormatter
+    }
+    return formatter.format(date)
+}
+/** 分享文本里的首条 http(s) 链接；没有就按纯文本预览。 */
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -173,6 +194,7 @@ fun ChatScreen(
     onQuestion: (QuestionUi, Map<String, Set<String>>, Map<String, String>) -> Unit,
     onDownload: (ArtifactInfo) -> Unit,
     onOpenArtifact: (ArtifactInfo) -> Unit,
+    onLoadOlder: () -> Unit = {},
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     var modelSheet by remember { mutableStateOf(false) }
@@ -222,9 +244,10 @@ fun ChatScreen(
     val extra = (if (typing) 1 else 0) +
         approvals.size + questions.size + (if (artifacts.isEmpty()) 0 else 1) +
         (if (chat.error != null) 1 else 0)
+    val leadingItems = if (chat.hasMore || chat.loadingOlder) 1 else 0
     val contentItems = chat.turns.size + extra
     // 尾部锚点：流式时滚到它才是「滚到底」，否则 item 顶部对齐会把新内容顶出屏幕。
-    val tailIndex = contentItems
+    val tailIndex = contentItems + leadingItems
 
     // 只在用户没有向上翻看时才自动跟随底部，否则自动滚动会一直和手指抢。
     var followTail by remember { mutableStateOf(true) }
@@ -240,6 +263,18 @@ fun ChatScreen(
     // 和内容长高发生在同一帧，不会出现「先长高、再跳一下」的闪；也不会打断正在进行的滚动。
     LaunchedEffect(contentItems, chat.streamingText.length, chat.streamingReasoning.length) {
         if (contentItems > 0 && followTail) listState.requestScrollToItem(tailIndex)
+    }
+
+    // 滑到顶附近就自动取更早的一页：只在还有更早历史、且没有请求在飞时触发。
+    // 用 derivedStateOf 读 firstVisibleItemIndex，避免每一像素滚动都重组。
+    val nearTop by remember {
+        derivedStateOf {
+            val first = listState.firstVisibleItemIndex
+            first <= 1 || (first == 0 && listState.firstVisibleItemScrollOffset < 200)
+        }
+    }
+    LaunchedEffect(nearTop, chat.hasMore, chat.loadingOlder, chat.turns.size) {
+        if (nearTop && chat.hasMore && !chat.loadingOlder && chat.turns.isNotEmpty()) onLoadOlder()
     }
 
     val focusManager = LocalFocusManager.current
@@ -323,6 +358,14 @@ fun ChatScreen(
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
+                    if (chat.hasMore || chat.loadingOlder) {
+                        item(key = "older") {
+                            OlderHistoryRow(
+                                loading = chat.loadingOlder,
+                                onLoad = onLoadOlder,
+                            )
+                        }
+                    }
                     itemsIndexed(chat.turns, key = { _, turn -> turn.key }) { index, turn ->
                         val isLast = index == chat.turns.lastIndex
                         TurnBlock(
@@ -1389,11 +1432,23 @@ private fun TurnBlock(turn: ChatTurn, liveReasoning: String, liveText: String) {
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (turn.user.isNotBlank()) UserBubble(turn.user)
+        if (turn.user.isNotBlank()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                UserBubble(turn.user)
+                MessageTimestamp(chatTimestamp(turn.startedAt))
+            }
+        }
         if (turn.steps.isNotEmpty() || liveReasoning.isNotBlank()) {
             ProcessSection(turn = turn, liveReasoning = liveReasoning)
         }
-        if (turn.response.isNotBlank()) AssistantBubble(turn.response)
+        if (turn.response.isNotBlank()) {
+            AssistantBubble(turn.response)
+            MessageTimestamp(chatTimestamp(turn.respondedAt))
+        }
         if (liveText.isNotBlank()) StreamingAssistantBubble(liveText)
         turn.error?.let { ErrorCard(it) }
         if (turn.endedAt != null) TurnFooter(turn)
@@ -2341,8 +2396,51 @@ private fun TypingIndicator() {
     }
 }
 
+/** 列表顶部：更早的历史还没取完时给一个入口，点了就取下一页。 */
+@Composable
+private fun OlderHistoryRow(loading: Boolean, onLoad: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = !loading) { onLoad() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "正在加载更早的消息…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                "查看更早的消息",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** 消息时间：灰色小字，放在气泡下方；时间为空时不渲染。 */
+@Composable
+private fun MessageTimestamp(text: String) {
+    if (text.isBlank()) return
+    Text(
+        text = text,
+        fontSize = 11.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 6.dp),
+    )
+}
+
 @Composable
 private fun ErrorCard(message: String) {
+
     Row(
         modifier = Modifier
             .fillMaxWidth()

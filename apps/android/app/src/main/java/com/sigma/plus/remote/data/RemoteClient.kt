@@ -1,6 +1,7 @@
 package com.sigma.plus.remote.data
 
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -216,11 +217,14 @@ class RemoteClient(
             put("method", method)
             if (params != null) put("params", params)
         }
+        val startedAt = SystemClock.elapsedRealtime()
         if (!ws.send(message.toString())) {
             pending.remove(id)
             throw IllegalStateException("发送失败，连接可能已断开")
         }
-        return withTimeout(30L * 60_000L) { deferred.await() }
+        val result = withTimeout(30L * 60_000L) { deferred.await() }
+        Log.d(TAG, "rpc $method ${SystemClock.elapsedRealtime() - startedAt}ms size=${result.toString().length}")
+        return result
     }
 
     private fun connectHello() {
