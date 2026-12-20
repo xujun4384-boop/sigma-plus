@@ -132,6 +132,14 @@ contextBridge.exposeInMainWorld('sigma', {
   setLlmSelection: (selection: unknown) => (
     ipcRenderer.invoke('sigma:llm:set-selection', selection)
   ),
+  /** 任一端的模型选择变化：桌面、手机、平板共用同一份全局选择。 */
+  onLlmSelectionChanged: (listener: (selection: unknown) => void) => {
+    const handler = (_event: unknown, selection: unknown): void => listener(selection)
+    ipcRenderer.on('sigma:llm:selection-changed', handler)
+    return () => {
+      ipcRenderer.removeListener('sigma:llm:selection-changed', handler)
+    }
+  },
   hasCredential: (ref: string) => ipcRenderer.invoke('sigma:credentials:has', { ref }),
   getCredential: (ref: string) => ipcRenderer.invoke('sigma:credentials:get', { ref }),
   setCredential: (ref: string, value: string) => (

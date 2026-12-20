@@ -83,6 +83,7 @@ test('定时任务：创建、列表、暂停、删除与立即执行', async ()
       } },
       { id: 'agent-loop', path: join(projectRoot, 'packages', 'agent-loop') },
       { id: 'schedule', path: join(projectRoot, 'plugins', 'schedule') },
+      { id: 'llm-selection', path: join(projectRoot, 'plugins', 'llm-selection') },
     ],
   }), 'utf8')
 
@@ -93,6 +94,11 @@ test('定时任务：创建、列表、暂停、删除与立即执行', async ()
     assert.ok(kernel.tools.get('schedule_list'))
     assert.ok(kernel.tools.get('schedule_view'))
     assert.ok(kernel.tools.get('schedule_edit'))
+    await kernel.rpc.invoke('llm-selection', 'set', {
+      provider: 'mock',
+      model: 'mock-1',
+      reasoning: 'high',
+    })
 
     const future = new Date(Date.now() + 3600_000).toISOString()
     const created = await kernel.rpc.invoke('schedule', 'create', {
@@ -102,13 +108,14 @@ test('定时任务：创建、列表、暂停、删除与立即执行', async ()
       at: future,
       targetKind: 'new_once',
       cwd: workspace,
-      provider: 'mock',
-      model: 'mock-1',
+      provider: 'ignored-provider',
+      model: 'ignored-model',
     }) as ScheduleTask
     assert.equal(created.status, 'active')
     assert.equal(created.title, '检查部署')
-    assert.equal(created.provider, 'mock')
-    assert.equal(created.model, 'mock-1')
+    // 定时任务不再保存模型快照。
+    assert.equal((created as unknown as Record<string, unknown>).provider, undefined)
+    assert.equal((created as unknown as Record<string, unknown>).model, undefined)
 
     const page = await kernel.rpc.invoke('schedule', 'list', {}) as { total: number; items: ScheduleTask[] }
     assert.equal(page.total, 1)
@@ -150,7 +157,10 @@ test('定时任务：创建、列表、暂停、删除与立即执行', async ()
     assert.ok(sessions.includes(String(ran.lastRun?.sessionId)))
     const events = await kernel.sessions.read(String(ran.lastRun?.sessionId))
     const start = events.find((event) => event.type === 'turn/start')
-    assert.equal((start?.data as { provider?: string } | undefined)?.provider, 'mock')
+    const startData = start?.data as { provider?: string; model?: string; reasoning?: string } | undefined
+    assert.equal(startData?.provider, 'mock')
+    assert.equal(startData?.model, 'mock-1')
+    assert.equal(startData?.reasoning, 'high')
     const messages = events.filter((event) => event.type === 'message')
     assert.ok(messages.length > 0)
     assert.match(JSON.stringify(messages), /定时任务/u)
@@ -165,8 +175,6 @@ test('定时任务：创建、列表、暂停、删除与立即执行', async ()
       afterSeconds: 1800,
       targetKind: 'session',
       sessionId: created.target.kind === 'session' ? created.target.sessionId : 'x',
-      provider: 'mock',
-      model: 'mock-1',
     }) as ScheduleTask
     assert.equal(later.timing.kind, 'at')
     const delay = Date.parse(later.nextRun ?? '') - before
@@ -181,7 +189,11 @@ test('定时任务：创建、列表、暂停、删除与立即执行', async ()
       /after_seconds/u,
     )
 
-    // 模型路由不存在时，投递必须标记失败，不能显示“执行成功”。
+    // 全局模型选择指向不存在的 provider 时，投递必须标记失败，不能显示“执行成功”。
+    await kernel.rpc.invoke('llm-selection', 'set', {
+      provider: 'no-such-provider',
+      model: 'no-such-model',
+    })
     const broken = await kernel.rpc.invoke('schedule', 'create', {
       title: '错误模型',
       prompt: '这条应该失败',
@@ -189,7 +201,6 @@ test('定时任务：创建、列表、暂停、删除与立即执行', async ()
       at: new Date(Date.now() + 3600_000).toISOString(),
       targetKind: 'new',
       cwd: workspace,
-      provider: 'no-such-provider',
     }) as ScheduleTask
     const failed = await kernel.rpc.invoke('schedule', 'run', { id: broken.id }) as ScheduleTask
     assert.equal(failed.lastRun?.ok, false)
@@ -207,5 +218,56 @@ test('定时任务：创建、列表、暂停、删除与立即执行', async ()
     await kernel.dispose()
     await rm(home, { recursive: true, force: true }).catch(() => undefined)
     await rm(workspace, { recursive: true, force: true }).catch(() => undefined)
+  }
+})
+
+test('定时任务：加载时清除旧任务里的模型快照', async () => {
+  const projectRoot = process.cwd()
+  const home = await makeDir('sigma-schedule-legacy-')
+  const profilePath = join(home, 'profile.json')
+  await writeFile(profilePath, JSON.stringify({
+    plugins: [
+      { id: 'workspace', path: join(projectRoot, 'plugins', 'workspace') },
+      { id: 'agent-loop', path: join(projectRoot, 'packages', 'agent-loop') },
+      { id: 'schedule', path: join(projectRoot, 'plugins', 'schedule') },
+    ],
+  }), 'utf8')
+  await writeFile(join(home, 'schedule.json'), JSON.stringify({
+    version: 1,
+    tasks: [{
+      id: 'legacy-task',
+      title: '旧任务',
+      prompt: '旧任务内容',
+      timing: { kind: 'at', at: new Date(Date.now() + 3600_000).toISOString() },
+      target: { kind: 'new' },
+      status: 'active',
+      nextRun: new Date(Date.now() + 3600_000).toISOString(),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      provider: 'workbuddy-local',
+      model: 'hy4flash-free',
+      reasoning: 'high',
+    }],
+  }), 'utf8')
+
+  const kernel = await Kernel.create({ projectRoot, profilePath, homeDir: home, logger })
+  await kernel.load()
+  try {
+    const page = await kernel.rpc.invoke('schedule', 'list', {}) as {
+      items: Array<Record<string, unknown>>
+    }
+    assert.equal(page.items.length, 1)
+    assert.equal(page.items[0]?.provider, undefined)
+    assert.equal(page.items[0]?.model, undefined)
+    assert.equal(page.items[0]?.reasoning, undefined)
+    const stored = JSON.parse(await readFile(join(home, 'schedule.json'), 'utf8')) as {
+      tasks: Array<Record<string, unknown>>
+    }
+    assert.equal(stored.tasks[0]?.provider, undefined)
+    assert.equal(stored.tasks[0]?.model, undefined)
+    assert.equal(stored.tasks[0]?.reasoning, undefined)
+  } finally {
+    await kernel.dispose()
+    await rm(home, { recursive: true, force: true }).catch(() => undefined)
   }
 })

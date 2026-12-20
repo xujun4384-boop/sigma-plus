@@ -39,6 +39,10 @@ type AppJob =
   | { kind: 'event'; event: AppEventRecord }
   | { kind: 'message'; runId: string; text: string }
 
+interface LlmSelectionServiceLike {
+  get(): { provider: string; model: string; reasoning?: string } | null
+}
+
 interface OperatorState {
   /** 已分配的最大序号。 */
   seq: number
@@ -1515,8 +1519,9 @@ export class AppHost {
 
   #route(app: RuntimeApp): { provider?: string; model?: string; reasoning?: string } {
     const session = app.manifest.session
-    // App 显式声明优先；否则跟随界面传来的主对话当前选择。
-    const fallback = app.operator.route
+    // App 显式声明优先；否则跟随全局模型选择（界面传来的 route 只在没有全局选择时兜底）。
+    const global = this.#ctx.get<LlmSelectionServiceLike>('llm-selection')?.get()
+    const fallback = global ?? app.operator.route
     return {
       ...(session?.provider ? { provider: session.provider } : fallback?.provider ? { provider: fallback.provider } : {}),
       ...(session?.model ? { model: session.model } : fallback?.model ? { model: fallback.model } : {}),

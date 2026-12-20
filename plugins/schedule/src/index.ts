@@ -61,10 +61,10 @@ interface CreateInput {
   afterSeconds?: unknown
   /** 到点是否推送提醒；不传按 true 处理。 */
   notify?: unknown
-  /** 创建时的模型选择；后台执行沿用它，避免退到默认适配器。 */
-  provider?: unknown
-  model?: unknown
-  reasoning?: unknown
+}
+
+interface LlmSelectionServiceLike {
+  get(): { provider: string; model: string; reasoning?: string } | null
 }
 
 interface EditInput extends CreateInput {
@@ -208,7 +208,6 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
       createdAt: timestamp,
       updatedAt: timestamp,
       notify: input.notify !== false,
-      ...optionalRoute(input),
     }
     store.upsert(task)
     await persist()
@@ -309,11 +308,15 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
       ...(task.target.kind === 'new' ? {} : { sessionId: task.target.sessionId }),
     })
     const text = `[定时任务] ${task.title}\n${task.prompt}`
-    const route = {
-      ...(task.provider ? { provider: task.provider } : {}),
-      ...(task.model ? { model: task.model } : {}),
-      ...(task.reasoning ? { reasoning: task.reasoning } : {}),
-    }
+    // 全局模型绑定：定时任务每次执行时读取当前全局选择，不在任务里存快照。
+    const selection = ctx.get<LlmSelectionServiceLike>('llm-selection')?.get()
+    const route = selection
+      ? {
+        provider: selection.provider,
+        model: selection.model,
+        ...(selection.reasoning ? { reasoning: selection.reasoning } : {}),
+      }
+      : {}
     try {
       const agent = ctx.get<Agent>('agent')
       if (!agent) throw new Error('agent 服务未就绪，定时任务未执行')
@@ -456,12 +459,7 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
   })
 
   const bridge: ToolBridge = {
-    create: (input, exec) => createTask({
-      ...input,
-      provider: input.provider ?? exec.provider,
-      model: input.model ?? exec.model,
-      reasoning: input.reasoning ?? exec.reasoning,
-    }, { sessionId: exec.sessionId, cwd: exec.cwd }),
+    create: (input, exec) => createTask(input, { sessionId: exec.sessionId, cwd: exec.cwd }),
     list: (input) => listTasks(input),
     view: (input) => viewTask(input),
     edit: (input) => editTask(input),
@@ -509,26 +507,11 @@ export async function apply(ctx: Context, config: ScheduleConfig): Promise<void>
 interface ToolBridge {
   create(
     input: CreateInput,
-    exec: { sessionId: string; cwd: string; provider?: string; model?: string; reasoning?: string },
+    exec: { sessionId?: string; cwd?: string },
   ): Promise<ScheduleTask>
   list(input: ListInput): TaskPage
   view(input: unknown): ScheduleTask
   edit(input: EditInput): Promise<ScheduleTask | { id: string; deleted: true }>
-}
-
-/** 只保留模型路由里非空的三项，写入任务供后台执行沿用。 */
-function optionalRoute(input: CreateInput): { provider?: string; model?: string; reasoning?: string } {
-  const pick = (value: unknown): string | undefined => (
-    typeof value === 'string' && value.trim() ? value.trim() : undefined
-  )
-  const provider = pick(input.provider)
-  const model = pick(input.model)
-  const reasoning = pick(input.reasoning)
-  return {
-    ...(provider ? { provider } : {}),
-    ...(model ? { model } : {}),
-    ...(reasoning ? { reasoning } : {}),
-  }
 }
 
 /** 时间规则的模型参数；`kind` 在创建时必填，编辑时可选。 */

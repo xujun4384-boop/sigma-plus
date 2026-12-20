@@ -3213,6 +3213,28 @@ const plugin: UiPluginDefinition = {
           }
         }
         sync()
+        // 首次启动或原选择已不可用时，把界面实际选中的模型写回全局，保证桌面 / 手机 / 定时任务一致。
+        const savedValid = saved !== null && known.has(valueOf(saved.provider, saved.model))
+        if (previous === '' && (saved === null || !savedValid)) persistSelection()
+      }
+
+      /** 其他端（手机/平板）修改了全局模型选择：直接同步界面，不再回写。 */
+      const applyHostSelection = (selection: UiLlmSelection | null | undefined): void => {
+        if (!selection) return
+        const wanted = valueOf(selection.provider, selection.model)
+        if (!models.some((model) => optionValue(model) === wanted)) {
+          void loadModels()
+          return
+        }
+        const current = selectedModel()
+        const currentReasoning = reasoningSelect.hidden ? '' : reasoningSelect.value
+        if (current && optionValue(current) === wanted && currentReasoning === (selection.reasoning ?? '')) return
+        renderProviderOptions(selection.provider)
+        renderModelOptions(wanted)
+        const model = selectedModel()
+        if (model) reasoningMemory[reasoningKey(model.provider, model.id)] = selection.reasoning ?? ''
+        syncReasoning()
+        sync()
       }
 
       const closeSelectMenus = (): void => {
@@ -3278,6 +3300,9 @@ const plugin: UiPluginDefinition = {
       input.addEventListener('focus', closeSelectMenus)
       const offModels = context.events.on('llm/models-changed', () => {
         void loadModels()
+      })
+      const offSelection = bridge?.onLlmSelectionChanged?.((selection) => {
+        applyHostSelection(selection)
       })
 
       // ── 会话 ──
@@ -4256,6 +4281,7 @@ const plugin: UiPluginDefinition = {
         offStream?.()
         offRemoteState?.()
         offModels()
+        offSelection?.()
         offOpen()
         offRemoved()
         offOpenSession?.()

@@ -34,6 +34,10 @@
       "path": "plugins/workspace"
     },
     {
+      "id": "llm-selection",
+      "path": "plugins/llm-selection"
+    },
+    {
       "id": "llm-openai",
       "path": "plugins/llm-openai"
     },

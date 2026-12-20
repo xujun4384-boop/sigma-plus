@@ -406,6 +406,8 @@ export interface UiHostBridge {
   listLlmPresets?(): Promise<UiLlmPreset[]>
   getLlmSelection?(): Promise<UiLlmSelection | null>
   setLlmSelection?(selection: UiLlmSelection | null): Promise<void>
+  /** 任一端的模型选择变化（桌面 / 手机 / 平板共用全局选择）。 */
+  onLlmSelectionChanged?(listener: (selection: UiLlmSelection | null) => void): UiCleanup
   /** 凭据是否已存在（托管存储 / 环境变量 / .env 任一处）。 */
   hasCredential?(ref: string): Promise<boolean>
   /** 读取 settingsSchema 声明的配置项当前值；仅非敏感配置可用，API Key 不开放。 */

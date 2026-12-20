@@ -178,6 +178,7 @@ export function apply(ctx: Context, config: CompactionConfig): void {
       tools: ctx.get<ToolRegistry>('tools')?.toLlmTools() ?? [],
       config,
       sessionId: typeof payload?.sessionId === 'string' ? payload.sessionId : '',
+      selection: ctx.get<LlmSelectionServiceLike>('llm-selection')?.get() ?? null,
     }),
   }))
 }
@@ -260,6 +261,10 @@ export function createPruneHook(
 
 // ── 手动压缩（/compact） ──
 
+interface LlmSelectionServiceLike {
+  get(): { provider: string; model: string; reasoning?: string } | null
+}
+
 export interface ManualCompactionResult {
   ok: boolean
   /** 折叠掉的消息条数。 */
@@ -286,6 +291,8 @@ export async function manualCompact(input: {
   tools: readonly LlmToolSpec[]
   config: CompactionConfig
   sessionId: string
+  /** 全局模型选择；普通会话优先使用它，管家 / App / builder 会话仍用自身配置。 */
+  selection?: { provider: string; model: string; reasoning?: string } | null
 }): Promise<ManualCompactionResult> {
   const { llm, meter, sessions, tools, config, sessionId } = input
   if (!sessionId) return { ok: false, reason: '缺少会话 id' }
@@ -295,14 +302,20 @@ export async function manualCompact(input: {
   const body = bodyMessages(messages)
   if (body.length < 2) return { ok: false, reason: '没有可压缩的历史' }
 
-  // 模型解析：优先用会话 meta 里记录的 provider/model。
+  // 模型解析：普通会话跟随全局选择；管家 / App / builder 等显式配置的会话沿用会话 meta。
   const meta = events.find((event) => event.type === SESSION_EVENT.meta)?.data as
     | { provider?: string; model?: string }
     | undefined
-  const resolved = llm.resolve({
-    ...(typeof meta?.provider === 'string' ? { provider: meta.provider } : {}),
-    ...(typeof meta?.model === 'string' ? { model: meta.model } : {}),
-  })
+  const configured = sessionId.startsWith('app-')
+    || sessionId.startsWith('builder-')
+    || sessionId.startsWith('supervisor')
+  const route = !configured && input.selection
+    ? { provider: input.selection.provider, model: input.selection.model }
+    : {
+      ...(typeof meta?.provider === 'string' ? { provider: meta.provider } : {}),
+      ...(typeof meta?.model === 'string' ? { model: meta.model } : {}),
+    }
+  const resolved = llm.resolve(route)
 
   const budget = meter.budget(resolved.model)
   if (budget === undefined) return { ok: false, reason: '模型未声明上下文窗口，无法判断预算' }

@@ -15,6 +15,7 @@ export const TOPIC = {
   questionSettled: 'question/settled',
   sessionDeleted: 'session/deleted',
   workspaceChanged: 'workspace/changed',
+  llmSelection: 'llm/selection',
   notification: 'notification/arrived',
   artifact: 'artifact/delivered',
 } as const
@@ -144,6 +145,8 @@ export const METHOD = {
   pairingDevices: 'pairing.devices',
   pairingRevoke: 'pairing.revoke',
   modelsList: 'models.list',
+  modelsSelection: 'models.selection',
+  modelsSetSelection: 'models.setSelection',
   sessionsList: 'sessions.list',
   sessionsRead: 'sessions.read',
   sessionsDelete: 'sessions.delete',
@@ -208,6 +211,19 @@ export interface FileEntryInfo {
 export interface WorkspaceInfo {
   root: string
   extras: string[]
+}
+
+/** 全局模型选择：电脑端、手机、平板与定时任务共用同一份。 */
+export interface LlmSelectionInfo {
+  provider: string
+  model: string
+  reasoning?: string
+}
+
+/** 全局模型选择插件契约（可选服务；插件未启用时退回旧行为）。 */
+export interface LlmSelectionServiceLike {
+  get(): LlmSelectionInfo | null
+  set(selection: LlmSelectionInfo | null): Promise<LlmSelectionInfo | null>
 }
 
 /** 目录选择器的一页：当前目录、上一级、盘符/根，以及可选子目录。 */

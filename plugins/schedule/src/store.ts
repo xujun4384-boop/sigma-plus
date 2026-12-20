@@ -41,13 +41,23 @@ export class ScheduleStore {
     }
     const rows = (parsed as { tasks?: unknown } | undefined)?.tasks
     if (!Array.isArray(rows)) return
+    let stripped = false
     for (const row of rows) {
       if (!isScheduleTask(row)) {
         logger.warn('定时任务记录损坏，已跳过一条')
         continue
       }
-      this.#tasks.set(row.id, row)
+      // 旧版任务会快照创建时的模型路由；全局模型绑定后一律清除，执行时统一读取当前全局选择。
+      const legacy = row as ScheduleTask & { provider?: unknown; model?: unknown; reasoning?: unknown }
+      for (const key of ['provider', 'model', 'reasoning'] as const) {
+        if (key in legacy) {
+          delete legacy[key]
+          stripped = true
+        }
+      }
+      this.#tasks.set(row.id, legacy)
     }
+    if (stripped) await this.save()
   }
 
   list(): ScheduleTask[] {

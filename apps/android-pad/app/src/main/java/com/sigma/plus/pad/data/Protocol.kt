@@ -13,6 +13,8 @@ import kotlinx.serialization.json.longOrNull
 
 object Methods {
     const val MODELS_LIST = "models.list"
+    const val MODELS_SELECTION = "models.selection"
+    const val MODELS_SET_SELECTION = "models.setSelection"
     const val SESSIONS_LIST = "sessions.list"
     const val SESSIONS_READ = "sessions.read"
     const val SESSIONS_DELETE = "sessions.delete"

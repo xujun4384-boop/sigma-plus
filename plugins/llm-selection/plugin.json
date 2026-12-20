@@ -1,0 +1,11 @@
+{
+  "id": "llm-selection",
+  "name": "全局模型选择",
+  "version": "0.1.0",
+  "kind": "asset",
+  "runtime": "node",
+  "description": "全局唯一的模型与思考档位选择：桌面、手机、平板、定时任务与普通会话共用；管家、智能体预设与 App 显式配置不受影响",
+  "entry": "./src/index.ts",
+  "inject": ["rpc", "paths", "events"],
+  "permissions": ["rpc:llm-selection:*"]
+}

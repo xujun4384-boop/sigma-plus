@@ -38,6 +38,7 @@ const profile = {
       },
     },
     { id: 'agent-loop', path: join(repoRoot, 'packages', 'agent-loop') },
+    { id: 'llm-selection', path: join(repoRoot, 'plugins', 'llm-selection') },
     {
       id: 'remote-access',
       path: join(repoRoot, 'plugins', 'remote-access'),
@@ -157,9 +158,30 @@ try {
   const mock = models.find((model) => model.provider === 'mock')
   if (!mock || typeof mock.id !== 'string') throw new Error('mock 模型未注册')
 
+  // 全局模型选择：手机端可读写，并广播给所有在线端。
+  const initialSelection = await rpc<Record<string, unknown> | null>('models.selection')
+  if (initialSelection !== null) throw new Error('初始全局模型选择应为空')
+  const savedSelection = await rpc<Record<string, unknown>>('models.setSelection', {
+    provider: 'mock',
+    model: mock.id,
+    reasoning: 'off',
+  })
+  if (savedSelection.provider !== 'mock' || savedSelection.model !== mock.id) {
+    throw new Error('写入全局模型选择失败')
+  }
+  const readBack = await rpc<Record<string, unknown> | null>('models.selection')
+  if (readBack?.provider !== 'mock' || readBack?.model !== mock.id || readBack?.reasoning !== 'off') {
+    throw new Error('读取全局模型选择不符合预期')
+  }
+  await new Promise((resolveDelay) => setTimeout(resolveDelay, 100))
+  if (!observed.some((event) => event.topic === 'llm/selection')) {
+    throw new Error('没有收到全局模型选择广播')
+  }
+
   const before = await rpc<{ total: number }>('sessions.list', {})
   console.log(`运行前会话数: ${before.total}`)
 
+  // 不传模型路由：普通会话应自动使用全局模型选择。
   const result = await rpc<{
     runId: string
     sessionId: string
@@ -168,9 +190,6 @@ try {
   }>('agent.run', {
     runId: 'smoke-run',
     prompt: '你好',
-    provider: 'mock',
-    model: mock.id,
-    reasoning: 'off',
   })
 
   console.log('\n运行结果:', result.stopReason, result.text)
@@ -204,9 +223,6 @@ try {
   await rpc('agent.run', {
     runId: 'observed-run',
     prompt: '再跑一次',
-    provider: 'mock',
-    model: mock.id,
-    reasoning: 'off',
   })
   offShared.dispose()
   if (!sharedEvents.some((event) => event.kind === 'event' && event.runId === 'observed-run')) {

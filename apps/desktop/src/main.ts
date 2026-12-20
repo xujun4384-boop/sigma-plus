@@ -180,6 +180,8 @@ let scheduleOffs: Array<{ dispose(): void }> = []
 let terminalOff: { dispose(): void } | undefined
 /** 任务完成通知点击后要求打开会话；内核重建时整体替换。 */
 let notifyOff: { dispose(): void } | undefined
+/** 全局模型选择变化（桌面或手机/平板任一端修改）；内核重建时整体替换。 */
+let llmSelectionOff: { dispose(): void } | undefined
 let mainWindow: BrowserWindow | null = null
 /** 启动动画窗口：正式启动时盖在主界面前面，播完交叉淡出。 */
 let splashWindow: BrowserWindow | null = null
@@ -993,11 +995,16 @@ function registerIpc(): void {
     return {}
   })
 
-  ipcMain.handle('sigma:llm:selection', () => uiState.get().llmSelection)
+  ipcMain.handle('sigma:llm:selection', async () => llmSelectionService()?.get() ?? uiState.get().llmSelection)
 
   ipcMain.handle('sigma:llm:set-selection', async (_event, payload: unknown) => {
     if (payload === null) {
-      await uiState.setLlmSelection(null)
+      const service = llmSelectionService()
+      if (service) await service.set(null)
+      else {
+        await uiState.setLlmSelection(null)
+        mainWindow?.webContents.send('sigma:llm:selection-changed', null)
+      }
       return {}
     }
     const data = payload as { provider?: unknown; model?: unknown; reasoning?: unknown } | undefined
@@ -1007,23 +1014,35 @@ function registerIpc(): void {
     const reasoning = typeof data?.reasoning === 'string' && data.reasoning !== ''
       ? data.reasoning
       : undefined
-    await uiState.setLlmSelection({
+    const selection = {
       provider,
       model,
       ...(reasoning === undefined ? {} : { reasoning }),
-    })
+    }
+    const service = llmSelectionService()
+    if (service) {
+      await service.set(selection)
+    } else {
+      await uiState.setLlmSelection(selection)
+      mainWindow?.webContents.send('sigma:llm:selection-changed', selection)
+    }
     return {}
   })
 
   // 每个模型自己的思考档位记忆：切换模型再切回来时恢复上次选择。
-  ipcMain.handle('sigma:llm:reasoning-efforts', () => uiState.reasoningEfforts())
+  ipcMain.handle('sigma:llm:reasoning-efforts', async () => (
+    llmSelectionService()?.reasoningEfforts() ?? uiState.reasoningEfforts()
+  ))
 
   ipcMain.handle('sigma:llm:reasoning-effort:set', async (_event, payload: unknown) => {
     const data = payload as { provider?: unknown; model?: unknown; effort?: unknown } | undefined
     const provider = typeof data?.provider === 'string' ? data.provider : ''
     const model = typeof data?.model === 'string' ? data.model : ''
     if (provider === '' || model === '') throw new Error('缺少 provider 或 model')
-    await uiState.setReasoningEffort(provider, model, typeof data?.effort === 'string' ? data.effort : '')
+    const effort = typeof data?.effort === 'string' ? data.effort : ''
+    const service = llmSelectionService()
+    if (service) await service.setReasoningEffort(provider, model, effort)
+    else await uiState.setReasoningEffort(provider, model, effort)
     return {}
   })
 
@@ -1079,6 +1098,12 @@ function registerIpc(): void {
       : undefined
     const images = normalizeRunImages(data?.images)
 
+    // 普通会话统一跟随全局模型选择；只有显式配置的管家 / 智能体预设 / App 才使用自己的路由。
+    const canonical = llmSelectionService()?.get() ?? uiState.get().llmSelection
+    const activeProvider = canonical?.provider ?? provider
+    const activeModel = canonical?.model ?? model
+    const activeReasoning = canonical ? (canonical.reasoning ?? '') : reasoning
+
     const agent = kernel.ctx.get<Agent>('agent')
     if (!agent) throw new Error('agent 服务未就绪')
 
@@ -1096,9 +1121,9 @@ function registerIpc(): void {
         // 续写会话时不覆盖 cwd：沿用原会话记录里的工作目录。
         ...(sessionId ? { sessionId } : { cwd: workspaceRoot }),
         signal: controller.signal,
-        ...(provider ? { provider } : {}),
-        ...(model ? { model } : {}),
-        ...(reasoning ? { reasoning } : {}),
+        ...(activeProvider ? { provider: activeProvider } : {}),
+        ...(activeModel ? { model: activeModel } : {}),
+        ...(activeReasoning ? { reasoning: activeReasoning } : {}),
         ...(system ? { system } : {}),
         ...(includeTools !== undefined ? { includeTools } : {}),
         ...(images.length > 0 ? { images } : {}),
@@ -1840,6 +1865,7 @@ async function startKernel(): Promise<void> {
   await kernel.load()
   provideWorkspaceBridge(kernel)
   provideUnreadBridge(kernel)
+  bindLlmSelectionEvents()
   bindApprovalEvents()
   bindMarketEvents()
   bindQuestionEvents()
@@ -2096,6 +2122,49 @@ function provideUnreadBridge(target: Kernel): void {
     // 没有单独阅读记录的会话以「未读起点」为准：升级前的历史不算未读。
     unreadSince: () => uiState.ensureUnreadSince(),
     markRead: (id: string, at?: string) => uiState.markSessionRead(id, at),
+  })
+}
+
+interface LlmSelectionPayload {
+  provider: string
+  model: string
+  reasoning?: string
+}
+
+interface LlmSelectionServiceLike {
+  get(): LlmSelectionPayload | null
+  set(selection: LlmSelectionPayload | null): Promise<unknown>
+  reasoningEfforts(): Record<string, string>
+  setReasoningEffort(provider: string, model: string, effort: string): Promise<void>
+}
+
+/** 全局模型选择插件提供的唯一真相；插件未启用时退回 ui-state.json。 */
+function llmSelectionService(): LlmSelectionServiceLike | undefined {
+  return kernel?.ctx.get<LlmSelectionServiceLike>('llm-selection')
+}
+
+function parseLlmSelection(value: unknown): LlmSelectionPayload | null {
+  if (value === null || typeof value !== 'object') return null
+  const data = value as { provider?: unknown; model?: unknown; reasoning?: unknown }
+  if (typeof data.provider !== 'string' || !data.provider) return null
+  if (typeof data.model !== 'string' || !data.model) return null
+  const reasoning = typeof data.reasoning === 'string' && data.reasoning !== '' ? data.reasoning : undefined
+  return {
+    provider: data.provider,
+    model: data.model,
+    ...(reasoning === undefined ? {} : { reasoning }),
+  }
+}
+
+/** 任一端的模型选择变化后，同步到桌面界面并镜像到 ui-state 备份。 */
+function bindLlmSelectionEvents(): void {
+  llmSelectionOff?.dispose()
+  llmSelectionOff = undefined
+  if (!kernel) return
+  llmSelectionOff = kernel.events.on('llm-selection/changed', (payload) => {
+    const selection = parseLlmSelection(payload)
+    void uiState.setLlmSelection(selection)
+    mainWindow?.webContents.send('sigma:llm:selection-changed', selection)
   })
 }
 
@@ -2582,5 +2651,7 @@ app.on('before-quit', () => {
   questionOffs = []
   terminalOff?.dispose()
   terminalOff = undefined
+  llmSelectionOff?.dispose()
+  llmSelectionOff = undefined
   void kernel?.dispose()
 })

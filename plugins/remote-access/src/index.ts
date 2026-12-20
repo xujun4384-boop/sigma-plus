@@ -46,6 +46,8 @@ import {
   type ActiveRunInfo,
   type WorkspaceBridge,
   type WorkspaceInfo,
+  type LlmSelectionInfo,
+  type LlmSelectionServiceLike,
   type FileEntryInfo,
   type BrowseInfo,
   type SettingsSnapshot,
@@ -248,6 +250,12 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
     hub.publish(TOPIC.workspaceChanged, payload)
   })
   ctx.effect(() => () => offWorkspaceChanged.dispose())
+
+  // 全局模型选择变化：任一端（桌面 / 手机 / 平板）修改后广播给所有在线设备。
+  const offLlmSelection = events.on<LlmSelectionInfo | null>('llm-selection/changed', (payload) => {
+    hub.publish(TOPIC.llmSelection, payload)
+  })
+  ctx.effect(() => () => offLlmSelection.dispose())
 
   // 定时任务到点：先入队再广播。设备在线就实时弹，离线则留着等下次拉取。
   const offScheduleFired = events.on<Record<string, unknown>>('schedule/fired', (payload) => {
@@ -540,6 +548,10 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
         return revokeDevice(params)
       case METHOD.modelsList:
         return llm.listModels()
+      case METHOD.modelsSelection:
+        return llmSelectionService(ctx)?.get() ?? null
+      case METHOD.modelsSetSelection:
+        return setLlmSelection(ctx, params)
       case METHOD.sessionsList:
         return listSessions(sessions, workspace, params, bridge.activeRuns(), ctx.get<UnreadBridge>('unread-bridge'))
       case METHOD.sessionsRead:
@@ -563,7 +575,7 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
       case METHOD.settingsData:
         return settingsSnapshot(ctx, workspace, rpc)
       case METHOD.agentRun:
-        return runAgent(bridge, sessions, params)
+        return runAgent(bridge, sessions, params, ctx)
       case METHOD.agentCancel:
         return cancelRun(bridge, params)
       case METHOD.agentActive:
@@ -618,6 +630,8 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
   register(METHOD.pairingDevices, '列出已配对设备')
   register(METHOD.pairingRevoke, '吊销已配对设备')
   register(METHOD.modelsList, '列出可用模型')
+  register(METHOD.modelsSelection, '读取全局模型选择')
+  register(METHOD.modelsSetSelection, '修改全局模型选择（与电脑端及其他设备同步）')
   register(METHOD.sessionsList, '列出当前工作区的会话')
   register(METHOD.sessionsRead, '读取一个会话的完整事件')
   register(METHOD.sessionsMarkRead, '把一个会话标记为已读到最新')
@@ -687,10 +701,30 @@ export async function apply(ctx: Context, config: RemoteAccessConfig): Promise<v
   logger.info(`远程访问插件已就绪，状态文件: ${store.file}`)
 }
 
+function llmSelectionService(ctx: Context): LlmSelectionServiceLike | undefined {
+  return ctx.get<LlmSelectionServiceLike>('llm-selection')
+}
+
+async function setLlmSelection(ctx: Context, params: unknown): Promise<unknown> {
+  const data = isRecord(params) ? params : {}
+  const provider = readString(data.provider)
+  const model = readString(data.model)
+  if (!provider || !model) throw new RemoteError(ERROR_CODE.badRequest, '缺少 provider 或 model')
+  const reasoning = typeof data.reasoning === 'string' ? data.reasoning : undefined
+  const service = llmSelectionService(ctx)
+  if (!service) throw new RemoteError(ERROR_CODE.unknownMethod, '电脑端未启用全局模型选择插件')
+  return service.set({
+    provider,
+    model,
+    ...(reasoning === undefined ? {} : { reasoning }),
+  })
+}
+
 async function runAgent(
   bridge: AgentBridge,
   sessions: SessionStore,
   params: unknown,
+  ctx: Context,
 ): Promise<unknown> {
   const data = isRecord(params) ? params : {}
   const prompt = typeof data.prompt === 'string' ? data.prompt.trim() : ''
@@ -704,9 +738,11 @@ async function runAgent(
   }
 
   const runId = readString(data.runId)
-  const provider = readString(data.provider)
-  const model = readString(data.model)
-  const reasoning = readString(data.reasoning)
+  // 普通会话统一跟随全局模型选择；客户端传来的路由只在电脑端没有全局选择时兜底。
+  const global = llmSelectionService(ctx)?.get()
+  const provider = global?.provider ?? readString(data.provider)
+  const model = global?.model ?? readString(data.model)
+  const reasoning = global ? (global.reasoning ?? '') : readString(data.reasoning)
   const mode = readString(data.mode)
   if (mode !== undefined && mode !== 'agent' && mode !== 'creator') {
     throw new RemoteError(ERROR_CODE.badRequest, 'mode 仅支持 agent / creator')

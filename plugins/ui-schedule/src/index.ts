@@ -553,13 +553,7 @@ const plugin: UiPluginDefinition = {
               payload.weekdays = picked
             }
             try {
-              // 后台执行沿用当前界面选中的模型，避免退到默认适配器。
-              const selection = bridge?.getLlmSelection
-                ? await bridge.getLlmSelection().catch(() => null)
-                : null
-              if (selection?.provider) payload.provider = selection.provider
-              if (selection?.model) payload.model = selection.model
-              if (selection?.reasoning) payload.reasoning = selection.reasoning
+              // 模型不再写进任务：执行时统一读取全局模型选择。
               status.textContent = '创建中…'
               await invoke('create', payload)
               formShown = false

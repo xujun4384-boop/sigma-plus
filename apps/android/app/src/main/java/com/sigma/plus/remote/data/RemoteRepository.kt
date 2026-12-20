@@ -7,6 +7,7 @@ import android.util.Log
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -45,6 +46,8 @@ class RemoteRepository(
     private val downloader = ArtifactDownloader(context)
 
     private val _models = MutableStateFlow<List<ModelInfo>>(emptyList())
+    /** 最近一次全局选择写回任务；发送前等它落定，避免电脑端仍用旧全局选择。 */
+    private var selectionPush: Job? = null
     val models: StateFlow<List<ModelInfo>> = _models.asStateFlow()
 
     private val _selectedModel = MutableStateFlow<ModelInfo?>(null)
@@ -161,9 +164,10 @@ class RemoteRepository(
                     val efforts = model?.reasoningEfforts.orEmpty()
                     val remembered = model?.let { prefs.reasoningFor(it.provider, it.id) }
                     val reasoning = when {
-                        efforts.isEmpty() -> ""
+                        model == null -> ""
+                        efforts.isEmpty() -> remembered ?: ""
                         remembered != null && (remembered.isEmpty() || efforts.contains(remembered)) -> remembered
-                        model?.defaultReasoning in efforts -> model?.defaultReasoning.orEmpty()
+                        model.defaultReasoning in efforts -> model.defaultReasoning.orEmpty()
                         else -> ""
                     }
                     current.copy(reasoning = reasoning)
@@ -178,7 +182,7 @@ class RemoteRepository(
                 val connected = state is ConnState.Connected
                 if (connected && !lastConnected) {
                     rememberActiveHost(state)
-                    if (_models.value.isEmpty()) loadModels()
+                    loadModels()
                     refreshSessions()
                     refreshActiveRuns()
                     reconcileRunningState()
@@ -393,9 +397,7 @@ class RemoteRepository(
     }
 
     fun selectModel(model: ModelInfo) {
-        _selectedModel.value = model
-        prefs.lastProvider = model.provider
-        prefs.lastModel = model.id
+        applySelection(model.provider, model.id, preferredReasoning(model), push = true)
     }
 
     fun selectRunMode(mode: String) {
@@ -409,6 +411,44 @@ class RemoteRepository(
         if (effort.isNotEmpty() && effort !in model.reasoningEfforts) return
         _runSettings.update { it.copy(reasoning = effort) }
         prefs.setReasoningFor(model.provider, model.id, effort)
+        pushSelection(model.provider, model.id, effort)
+    }
+
+    /** 某个模型应使用的思考档位：本机记住的优先，其次模型默认。 */
+    private fun preferredReasoning(model: ModelInfo): String {
+        val efforts = model.reasoningEfforts
+        if (efforts.isEmpty()) return ""
+        val remembered = prefs.reasoningFor(model.provider, model.id)
+        return when {
+            remembered != null && (remembered.isEmpty() || efforts.contains(remembered)) -> remembered
+            model.defaultReasoning in efforts -> model.defaultReasoning.orEmpty()
+            else -> ""
+        }
+    }
+
+    /** 应用一份全局选择；只有用户主动切换（push=true）才写回电脑端，避免广播回环。 */
+    private fun applySelection(provider: String, modelId: String, reasoning: String, push: Boolean) {
+        val match = _models.value.find { it.provider == provider && it.id == modelId }
+        val model = match ?: ModelInfo(provider, modelId)
+        prefs.lastProvider = provider
+        prefs.lastModel = modelId
+        prefs.setReasoningFor(provider, modelId, reasoning)
+        _selectedModel.value = model
+        _runSettings.update { it.copy(reasoning = reasoning) }
+        if (push) pushSelection(provider, modelId, reasoning)
+    }
+
+    /** 把选择写回电脑端：电脑端再广播给桌面与其他设备。 */
+    private fun pushSelection(provider: String, modelId: String, reasoning: String) {
+        selectionPush = scope.launch {
+            runCatching {
+                client.rpc(Methods.MODELS_SET_SELECTION, buildJsonObject {
+                    put("provider", provider)
+                    put("model", modelId)
+                    put("reasoning", reasoning)
+                })
+            }
+        }
     }
 
     fun clearError() {
@@ -617,10 +657,18 @@ class RemoteRepository(
                 (row as? JsonObject)?.let(::parseModelInfo)
             }
             _models.value = parsed
+            val host = runCatching { client.rpc(Methods.MODELS_SELECTION) as? JsonObject }.getOrNull()
+            val hostProvider = host?.str("provider")
+            val hostModel = host?.str("model")
+            if (!hostProvider.isNullOrBlank() && !hostModel.isNullOrBlank()) {
+                applySelection(hostProvider, hostModel, host?.str("reasoning").orEmpty(), push = false)
+                return
+            }
+            // 电脑端还没有全局选择：沿用本机记住的选择，否则选第一个模型，并写回电脑端作为全局值。
             val current = _selectedModel.value
             val match = parsed.find { it.provider == current?.provider && it.id == current?.id }
             if (match != null) {
-                _selectedModel.value = match
+                applySelection(match.provider, match.id, preferredReasoning(match), push = true)
             } else if (parsed.isNotEmpty()) {
                 selectModel(parsed.first())
             }
@@ -1002,6 +1050,7 @@ class RemoteRepository(
             }
         }
         scope.launch {
+            selectionPush?.join()
             try {
                 val result = client.rpc(Methods.AGENT_RUN, params) as? JsonObject
                 val sessionId = result?.str("sessionId")
@@ -1233,6 +1282,11 @@ class RemoteRepository(
                 applyWorkspace(info)
                 // 会话按目录归属，换了工作区列表也要跟着换。
                 scope.launch { refreshSessions() }
+            }
+            "llm/selection" -> {
+                val provider = payload.str("provider") ?: return
+                val modelId = payload.str("model") ?: return
+                applySelection(provider, modelId, payload.str("reasoning").orEmpty(), push = false)
             }
             "artifact/delivered" -> {
                 val item = parseArtifact(payload) ?: return
