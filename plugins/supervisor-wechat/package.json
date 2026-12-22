@@ -1,0 +1,13 @@
+{
+  "name": "@sigma-plus/plugin-supervisor-wechat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sigma-plus/core": "*",
+    "qrcode": "^1.5.0"
+  }
+}

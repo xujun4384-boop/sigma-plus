@@ -51,8 +51,9 @@ test('超出阈值时折叠历史并给出摘要与保留条数', async () => {
 
   const result = await hook.compact(context(messages))
 
-  assert.equal(result?.summary, '摘要正文')
   assert.ok(result !== undefined)
+  assert.ok(result.summary.startsWith('摘要正文'), '摘要应以模型输出开头')
+  assert.match(result.summary, /【上下文锚点（确定性生成）】/u)
   assert.ok(result.keepCount >= 1)
   assert.ok(result.keepCount < messages.length)
 })

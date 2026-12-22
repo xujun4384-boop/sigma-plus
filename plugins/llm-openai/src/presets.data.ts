@@ -34,7 +34,7 @@ export const OPENAI_PRESETS: readonly OpenAiPresetDefinition[] = [
             "reasoning_effort": "max"
           }
         },
-        "reasoningHistoryField": "thinking",
+        "reasoningHistoryField": "reasoning_content",
         "maxTokensField": "max_completion_tokens"
       },
       {
@@ -62,7 +62,35 @@ export const OPENAI_PRESETS: readonly OpenAiPresetDefinition[] = [
             "reasoning_effort": "max"
           }
         },
-        "reasoningHistoryField": "thinking",
+        "reasoningHistoryField": "reasoning_content",
+        "maxTokensField": "max_completion_tokens"
+      },
+      {
+        "id": "k3.2-flash",
+        "name": "Kimi K3.2 Flash",
+        "contextWindow": 1048576,
+        "maxOutputTokens": 1048576,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "reasoningEfforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "reasoningParams": {
+          "low": {
+            "reasoning_effort": "low"
+          },
+          "high": {
+            "reasoning_effort": "high"
+          },
+          "max": {
+            "reasoning_effort": "max"
+          }
+        },
+        "reasoningHistoryField": "reasoning_content",
         "maxTokensField": "max_completion_tokens"
       },
       {
@@ -90,7 +118,7 @@ export const OPENAI_PRESETS: readonly OpenAiPresetDefinition[] = [
             "reasoning_effort": "max"
           }
         },
-        "reasoningHistoryField": "thinking",
+        "reasoningHistoryField": "reasoning_content",
         "maxTokensField": "max_completion_tokens"
       },
       {
@@ -124,7 +152,7 @@ export const OPENAI_PRESETS: readonly OpenAiPresetDefinition[] = [
             "reasoning_effort": "max"
           }
         },
-        "reasoningHistoryField": "thinking",
+        "reasoningHistoryField": "reasoning_content",
         "maxTokensField": "max_completion_tokens"
       },
       {
@@ -158,7 +186,7 @@ export const OPENAI_PRESETS: readonly OpenAiPresetDefinition[] = [
             "reasoning_effort": "max"
           }
         },
-        "reasoningHistoryField": "thinking",
+        "reasoningHistoryField": "reasoning_content",
         "maxTokensField": "max_completion_tokens"
       },
       {
@@ -192,7 +220,7 @@ export const OPENAI_PRESETS: readonly OpenAiPresetDefinition[] = [
             "reasoning_effort": "max"
           }
         },
-        "reasoningHistoryField": "thinking"
+        "reasoningHistoryField": "reasoning_content"
       },
       {
         "id": "kimi-for-coding-highspeed",
@@ -213,7 +241,7 @@ export const OPENAI_PRESETS: readonly OpenAiPresetDefinition[] = [
             }
           }
         },
-        "reasoningHistoryField": "thinking"
+        "reasoningHistoryField": "reasoning_content"
       },
       {
         "id": "kimi-k2.7-code",
@@ -234,7 +262,7 @@ export const OPENAI_PRESETS: readonly OpenAiPresetDefinition[] = [
             }
           }
         },
-        "reasoningHistoryField": "thinking"
+        "reasoningHistoryField": "reasoning_content"
       },
       {
         "id": "kimi-k2.6",
@@ -261,7 +289,7 @@ export const OPENAI_PRESETS: readonly OpenAiPresetDefinition[] = [
             }
           }
         },
-        "reasoningHistoryField": "thinking"
+        "reasoningHistoryField": "reasoning_content"
       }
     ]
   },

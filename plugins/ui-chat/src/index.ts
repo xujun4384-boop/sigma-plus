@@ -3434,6 +3434,7 @@ const plugin: UiPluginDefinition = {
         // CLI Manager 总览会话已废弃：不再把它当作启动默认会话。
         if (last === 'builder-main') {
           void bridge?.setLastSessionId?.(null)
+          context.events.emit('session/opened', {})
           return
         }
         let list: UiSessionSummary[] = []
@@ -3445,6 +3446,7 @@ const plugin: UiPluginDefinition = {
         if (!list.some((item) => item.id === last)) {
           // 会话已删除或属于别的工作区：清掉记录，别每次启动都白试一次。
           void bridge?.setLastSessionId?.(null)
+          context.events.emit('session/opened', {})
           return
         }
         await openSession(last, undefined, true)
@@ -3470,6 +3472,7 @@ const plugin: UiPluginDefinition = {
         clearAttachments()
         clearConversation()
         void bridge?.setLastSessionId?.(null)
+        context.events.emit('session/opened', {})
         status.textContent = '会话已删除'
       })
 
@@ -3505,6 +3508,8 @@ const plugin: UiPluginDefinition = {
         resetTodo()
         clearAttachments()
         clearConversation()
+        void bridge?.setLastSessionId?.(null)
+        context.events.emit('session/opened', {})
         status.textContent = nextRoot ? `已切换目标文件夹：${nextRoot}` : '已切换目标文件夹'
       })
 
@@ -3830,11 +3835,19 @@ const plugin: UiPluginDefinition = {
       }
 
       /**
-       * 其它来源（手机、界面重载前）发起的运行：只登记，不抢当前画面。
-       * 只有它恰好属于正开着的会话时，才绑回来继续显示流。
+       * 其它来源（手机、桌面宿主/管家、定时任务、界面重载前）发起的运行：只登记，不抢当前画面。
+       * 只有它恰好属于正开着的会话时，才绑回来继续显示流，用户也能点停止拿回控制。
        */
       const offRemoteState = bridge?.onAgentState?.((payload) => {
-        if (payload.origin !== 'remote') return
+        if (payload.origin !== 'remote') {
+          // 桌面本机界面发起的运行已经由本界面登记；AgentBridge 会用自己的内部 runId 再广播一份镜像。
+          // 只要还存在本机发起的运行记录（含后台运行、新会话启动窗口），就忽略桌面状态，避免重复登记。
+          for (const run of chatRuns.values()) {
+            if (!run.observed) return
+          }
+          // 外部运行（管家/定时任务等）必定属于某个已有会话；没有 sessionId 的桌面状态是新会话本地运行的镜像。
+          if (!payload.sessionId) return
+        }
         if (!payload.active) {
           if (payload.runId === runId) {
             if (observedRun) finish()
@@ -3887,8 +3900,9 @@ const plugin: UiPluginDefinition = {
           record.sessionId = payload.sessionId
           if (sessionId === null && payload.runId === runId) {
             sessionId = payload.sessionId
-            // 新会话一建立就登记为「当前画面」：宿主的未读判断依赖它。
+            // 新会话一建立就登记为「当前画面」：宿主的未读判断和会话级弹窗都依赖它。
             void bridge?.setLastSessionId?.(payload.sessionId)
+            context.events.emit('session/opened', { id: payload.sessionId })
           }
         }
         const event = payload.event
@@ -4125,6 +4139,7 @@ const plugin: UiPluginDefinition = {
             ...(item.name ? { name: item.name } : {}),
           }))
         const outgoing = buildAttachmentPrompt(filePaths, folderPaths, prompt)
+        const previousAttachments = [...attachments]
         clearAttachments()
 
         // 每次发送登记一条会话级运行；记录与画面分开，切走只解绑画面。
@@ -4197,8 +4212,33 @@ const plugin: UiPluginDefinition = {
               sync()
               return
             }
+            // 请求被拒绝时这一轮没有跑起来（最常见是目标会话正被管家/其它端运行）：
+            // 把用户刚输入的文本与附件放回输入框，避免白打一段字。
+            if (!input.value.trim()) input.value = prompt
+            autoSize()
+            if (attachments.length === 0 && previousAttachments.length > 0) {
+              attachments = previousAttachments
+              renderAttachments()
+            }
             appendError(`请求失败: ${error instanceof Error ? error.message : String(error)}`)
             finish()
+            // 如果会话确实已有别的运行（例如管家正在操作），把画面绑到那条运行上：
+            // 这样用户能实时看到进度并随时点停止拿回控制。
+            const failedSession = sessionId
+            if (failedSession) {
+              void bridge?.activeRuns?.().then((runs) => {
+                if (sessionId !== failedSession || runningState) return
+                const active = runs.find((item) => item.sessionId === failedSession && item.runId !== currentRun)
+                if (!active) return
+                const activeRecord = ensureChatRun(active.runId, failedSession, {
+                  observed: true,
+                  ...(active.streamingText ? { streamingText: active.streamingText } : {}),
+                  ...(active.streamingReasoning ? { streamingReasoning: active.streamingReasoning } : {}),
+                })
+                if (activeRecord.sessionId === null) activeRecord.sessionId = failedSession
+                attachRun(active.runId, true)
+              }).catch(() => undefined)
+            }
           })
       })
 
@@ -4217,6 +4257,7 @@ const plugin: UiPluginDefinition = {
         if (sessionId === null && stopped?.sessionId) {
           sessionId = stopped.sessionId
           void bridge?.setLastSessionId?.(stopped.sessionId)
+          context.events.emit('session/opened', { id: stopped.sessionId })
         }
         void bridge?.cancelAgent?.(currentRun)
         appendNotice('已停止。')

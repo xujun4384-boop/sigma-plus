@@ -1,0 +1,38 @@
+{
+  "id": "shell-wake",
+  "name": "后台进程唤醒",
+  "version": "0.1.0",
+  "kind": "agent",
+  "runtime": "node",
+  "description": "订阅后台 shell 进程的结束/被用户终止事件，在所属会话空闲时自动唤醒会话 LLM 继续处理",
+  "entry": "./src/index.ts",
+  "inject": ["shell", "session", "agent"],
+  "permissions": ["service:shell", "service:session"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {
+        "type": "boolean",
+        "default": true,
+        "title": "启用后台进程唤醒"
+      },
+      "debounceMs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5000,
+        "default": 200,
+        "title": "事件合并等待（毫秒）",
+        "description": "同一会话多个后台进程几乎同时结束时，合并成一次唤醒"
+      },
+      "maxTailChars": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 20000,
+        "default": 2000,
+        "title": "终止时附带的输出尾部字符数",
+        "description": "被用户终止或取消的后台进程无法再走完成回执，唤醒提示里附带输出尾部便于模型判断；0 表示不附带"
+      }
+    }
+  }
+}

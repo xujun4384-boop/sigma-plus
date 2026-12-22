@@ -1,4 +1,4 @@
-import type { UiApprovalRequest, UiPluginDefinition } from '@sigma-plus/ui'
+import { trackActiveSession, type UiApprovalRequest, type UiPluginDefinition } from '@sigma-plus/ui'
 
 const STYLE = `
 .approval-overlay {
@@ -137,12 +137,17 @@ const plugin: UiPluginDefinition = {
       if (!bridge) return () => close()
 
       // 并行运行可能同时有多条审批：排队逐个确认，后到的不顶掉前一条。
+      // 每条审批只在其所属会话打开时显示；切走时挂回队列，切回来继续等待确认。
       const queue: UiApprovalRequest[] = []
       let current: UiApprovalRequest | null = null
+      const session = trackActiveSession(context)
+      const matches = (request: UiApprovalRequest): boolean => session.matches(request.sessionId)
 
       const next = (): void => {
         if (current !== null) return
-        const request = queue.shift()
+        const index = queue.findIndex(matches)
+        if (index < 0) return
+        const [request] = queue.splice(index, 1)
         if (!request) return
         current = request
         show(request, context.addStyle, (allow) => {
@@ -165,6 +170,17 @@ const plugin: UiPluginDefinition = {
         if (index >= 0) queue.splice(index, 1)
       }
 
+      const onSessionChange = (): void => {
+        if (current !== null && !matches(current)) {
+          const suspended = current
+          current = null
+          close()
+          if (!queue.some((item) => item.id === suspended.id)) queue.unshift(suspended)
+        }
+        next()
+      }
+
+      const offSession = session.onChange(onSessionChange)
       const offRequest = bridge.onRequest((request) => {
         if (current?.id === request.id || queue.some((item) => item.id === request.id)) return
         queue.push(request)
@@ -175,6 +191,8 @@ const plugin: UiPluginDefinition = {
       return () => {
         offRequest()
         offSettled?.()
+        offSession()
+        session.dispose()
         current = null
         queue.length = 0
         close()

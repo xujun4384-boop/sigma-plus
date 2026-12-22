@@ -14,6 +14,7 @@ import {
   type SessionStore,
   type ToolRegistry,
 } from '@sigma-plus/core'
+import { buildContextAnchor } from './anchor.ts'
 import { createTokenMeter, type TokenMeter } from './tokens.ts'
 import {
   bodyMessages,
@@ -24,10 +25,12 @@ import {
 } from './window.ts'
 import { pruneToolResults, projectWithPrune, type PruneConfig } from './pruner.ts'
 import {
+  DEFAULT_MAX_SUMMARY_CHARS,
   SUMMARY_INSTRUCTION,
   clampTranscript,
   countSections,
   renderTranscript,
+  resolveSummaryCharLimit,
   summarize,
   type SummarizeConfig,
 } from './summarizer.ts'
@@ -83,15 +86,15 @@ export const Config: JsonSchema = {
     },
     maxTranscriptChars: {
       type: 'integer',
-      minimum: 1000,
-      default: 12000,
-      description: '送给摘要模型的原文上限（字符）',
+      minimum: 0,
+      default: 0,
+      description: '送给摘要模型的原文上限（字符）；0 表示按摘要模型窗口自适应（默认），仅在确实超出窗口时才省略中段',
     },
     maxSummaryChars: {
       type: 'integer',
       minimum: 200,
-      default: 4000,
-      description: '摘要本身的字符上限；超过视为失败',
+      default: DEFAULT_MAX_SUMMARY_CHARS,
+      description: '摘要本身的字符上限；超过视为失败（默认 12000，小窗口模型会按预算自动收紧）',
     },
     auto: {
       type: 'boolean',
@@ -226,12 +229,21 @@ export function createCompactionHook(
             ...(config.reusePrefix === undefined ? {} : { reusePrefix: config.reusePrefix }),
           },
         })
-        const checked = checkCompaction(summary, foldedChars, keepCount, input.messages, config)
+        const summaryConfig = {
+          ...config,
+          maxSummaryChars: resolveSummaryCharLimit(config.maxSummaryChars, budget),
+        }
+        const checked = checkCompaction(summary, foldedChars, keepCount, input.messages, summaryConfig)
         if (!checked.ok) {
           input.logger.warn(`上下文压缩放弃（${checked.reason}）`)
           return undefined
         }
-        return { summary: checked.summary ?? summary, keepCount }
+        const baseSummary = checked.summary ?? summary
+        const anchor = buildContextAnchor(folded, input.cwd)
+        return {
+          summary: anchor ? `${baseSummary}\n\n${anchor}` : baseSummary,
+          keepCount,
+        }
       } catch (error) {
         // 压缩失败不该让这一轮失败：下一轮还会再试，最坏情况只是继续膨胀。
         input.logger.warn(`上下文压缩失败，本轮继续: ${errorMessage(error)}`)
@@ -304,7 +316,7 @@ export async function manualCompact(input: {
 
   // 模型解析：普通会话跟随全局选择；管家 / App / builder 等显式配置的会话沿用会话 meta。
   const meta = events.find((event) => event.type === SESSION_EVENT.meta)?.data as
-    | { provider?: string; model?: string }
+    | { provider?: string; model?: string; cwd?: string }
     | undefined
   const configured = sessionId.startsWith('app-')
     || sessionId.startsWith('builder-')
@@ -348,15 +360,23 @@ export async function manualCompact(input: {
     return { ok: false, reason: `摘要失败: ${errorMessage(error)}` }
   }
 
-  const checked = checkCompaction(summary, foldedChars, keepCount, messages, config)
+  const summaryConfig = {
+    ...config,
+    maxSummaryChars: resolveSummaryCharLimit(config.maxSummaryChars, budget),
+  }
+  const checked = checkCompaction(summary, foldedChars, keepCount, messages, summaryConfig)
   if (!checked.ok) return { ok: false, reason: checked.reason }
+
+  const baseSummary = checked.summary ?? summary
+  const anchor = buildContextAnchor(folded, typeof meta?.cwd === 'string' ? meta.cwd : '')
+  const finalSummary = anchor ? `${baseSummary}\n\n${anchor}` : baseSummary
 
   const handle = await sessions.open(sessionId)
   try {
     // 与 loop 的自动压缩同一口径：折叠掉的正文条数 = 正文总数 − 保留的尾部条数。
     const dropped = Math.max(0, body.length - keepCount)
     await handle.append(SESSION_EVENT.compaction, {
-      summary: checked.summary,
+      summary: finalSummary,
       keepCount,
       dropped,
       hook: 'context-compaction:manual',
@@ -399,7 +419,7 @@ export function checkCompaction(
   const text = summary.trim()
   if (!text) return { ok: false, reason: '摘要为空' }
 
-  const maxSummaryChars = config.maxSummaryChars ?? 4000
+  const maxSummaryChars = config.maxSummaryChars ?? DEFAULT_MAX_SUMMARY_CHARS
   if (text.length > maxSummaryChars) {
     return { ok: false, reason: `摘要过长（${text.length} > ${maxSummaryChars}）` }
   }

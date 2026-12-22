@@ -1,0 +1,183 @@
+{
+  "id": "supervisor",
+  "name": "管家",
+  "version": "0.1.0",
+  "kind": "asset",
+  "runtime": "node",
+  "description": "跨工作区巡检与管家：动态选出最近使用最多的 Top N 工作区，采集会话事实交给独立隐藏会话的管家 LLM 判定并总结，通过已注册通道推送；支持管家自主定时唤醒（唤醒时可续跑、停止普通会话并登记待处理提问/审批）；支持微信等通道入站对话，用户确认后可控制/停止普通会话、代答提问与代点审批、中止 App Operator、管理长期记忆与管理自身巡检/静默状态；无界面",
+  "entry": "./src/index.ts",
+  "inject": [
+    "paths",
+    "session",
+    "agent",
+    "rpc",
+    "tools",
+    "loop-hooks"
+  ],
+  "permissions": [
+    "service:session",
+    "service:tools",
+    "rpc:supervisor:*",
+    "rpc:provider-usage:query",
+    "rpc:schedule:list",
+    "rpc:remote-access:agent.active",
+    "rpc:remote-access:agent.cancel"
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {
+        "type": "boolean",
+        "default": true,
+        "title": "启用管家"
+      },
+      "dailyAt": {
+        "type": "string",
+        "default": "22:00",
+        "title": "每日巡检时刻",
+        "description": "本地时间 HH:mm；管家每天在这个时间巡检并推送日报"
+      },
+      "topWorkspaces": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 5,
+        "title": "动态白名单工作区数量",
+        "description": "按最近使用情况（用户对话次数）取前 N 个工作区，列表会随使用情况变化"
+      },
+      "usageWindowDays": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 1,
+        "title": "工作区使用统计窗口（天）",
+        "description": "按该窗口内的用户对话轮数排出 Top 工作区；默认 1 天，与每日巡检总结当天任务对齐"
+      },
+      "historyWindowDays": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 7,
+        "title": "Top 工作区补足窗口（天）",
+        "description": "当天活跃工作区不足 Top N 时，按该窗口内的历史对话轮数补足，保证每次看满 Top N"
+      },
+      "lookbackHours": {
+        "type": "number",
+        "minimum": 1,
+        "default": 24,
+        "title": "回看窗口（小时）",
+        "description": "巡检只包含最近这段时间内有活动的会话"
+      },
+      "sessionIds": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "title": "额外守护的会话",
+        "description": "不在 Top 工作区内的指定会话 id"
+      },
+      "maxSessionsPerRun": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 60,
+        "title": "单次最多巡检会话数"
+      },
+      "maxIterations": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 6,
+        "title": "单次巡检最多模型调用轮数",
+        "description": "管家可使用定时任务工具，需要多轮工具调用后再输出 JSON"
+      },
+      "model": {
+        "type": "object",
+        "additionalProperties": false,
+        "title": "管家巡检模型",
+        "description": "用于每日巡检、自主唤醒复核等日常巡检任务；必须显式配置，模型不可用时直接推送错误，不降级到默认模型",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "default": "",
+            "title": "服务商"
+          },
+          "model": {
+            "type": "string",
+            "default": "",
+            "title": "模型"
+          },
+          "reasoning": {
+            "type": "string",
+            "default": "",
+            "title": "思考档位"
+          }
+        }
+      },
+      "dialogModel": {
+        "type": "object",
+        "additionalProperties": false,
+        "title": "管家对话/复杂任务模型（可选）",
+        "description": "用于微信对话、App Operator 任务确认与跟进等复杂任务；留空时沿用巡检模型",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "default": "",
+            "title": "服务商"
+          },
+          "model": {
+            "type": "string",
+            "default": "",
+            "title": "模型"
+          },
+          "reasoning": {
+            "type": "string",
+            "default": "",
+            "title": "思考档位"
+          }
+        }
+      },
+      "memory": {
+        "type": "object",
+        "additionalProperties": false,
+        "title": "长期记忆",
+        "properties": {
+          "sessionFactRetentionDays": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 90
+          },
+          "patternRetentionDays": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 365
+          },
+          "maxInjectedEntries": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 20
+          }
+        }
+      },
+      "report": {
+        "type": "object",
+        "additionalProperties": false,
+        "title": "推送",
+        "properties": {
+          "notifyChannels": {
+            "type": "boolean",
+            "default": true,
+            "title": "通过通道推送总结"
+          },
+          "notifyMinSeverity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warn",
+              "error"
+            ],
+            "default": "warn",
+            "title": "报警最低级别"
+          }
+        }
+      }
+    }
+  }
+}

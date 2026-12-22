@@ -41,6 +41,8 @@ export interface ShellConfig {
   maxWaitMs?: number
   /** 启动子进程前清掉疑似密钥的环境变量（默认开启）。 */
   scrubEnv?: boolean
+  /** 受限/越界命令等待用户批准的最长时间（毫秒）。 */
+  approvalTimeoutMs?: number
 }
 
 export interface ResolvedShellSettings {
@@ -53,6 +55,7 @@ export interface ResolvedShellSettings {
   defaultWaitMs: number
   maxWaitMs: number
   scrubEnv: boolean
+  approvalTimeoutMs: number
 }
 
 const WINDOWS = process.platform === 'win32'
@@ -70,6 +73,8 @@ export const SHELL_DEFAULTS = {
   /** 单次等待上限，防止模型一次挂太久。 */
   maxWaitMs: 600_000,
   scrubEnv: true,
+  /** 审批等待上限：默认 30 分钟，便于用户离开电脑时通过微信确认后再点。 */
+  approvalTimeoutMs: 30 * 60_000,
 } as const
 
 export const Config: JsonSchema = {
@@ -125,6 +130,13 @@ export const Config: JsonSchema = {
       type: 'boolean',
       default: SHELL_DEFAULTS.scrubEnv,
       description: '执行命令前清除名字里含 KEY / PASSWORD / SECRET / TOKEN 的环境变量',
+    },
+    approvalTimeoutMs: {
+      type: 'integer',
+      minimum: 1000,
+      default: SHELL_DEFAULTS.approvalTimeoutMs,
+      title: '审批等待时长（毫秒）',
+      description: '受限或越界命令等待用户批准的最长时间；默认 30 分钟，便于用户稍后确认（例如通过管家微信转达）',
     },
   },
 }
@@ -383,8 +395,10 @@ export function createShellService(
           title: '执行命令需要批准',
           detail: `${command}\n目录: ${request.cwd}`,
           reason: decision.reason,
-          ...(request.sessionId ? { sessionId: request.sessionId } : {}),
+          // 只有会话（agent）发起的命令才归属于该会话；终端面板里用户手输的命令没有会话归属，审批应全局显示。
+          ...(request.origin === 'agent' && request.sessionId ? { sessionId: request.sessionId } : {}),
           ...(request.signal === undefined ? {} : { signal: request.signal }),
+          timeoutMs: settings.approvalTimeoutMs,
         })
         if (answer !== 'allowed-once') {
           return {
@@ -483,6 +497,7 @@ export function resolveSettings(config: ShellConfig): ResolvedShellSettings {
     defaultWaitMs: config.defaultWaitMs ?? SHELL_DEFAULTS.defaultWaitMs,
     maxWaitMs: config.maxWaitMs ?? SHELL_DEFAULTS.maxWaitMs,
     scrubEnv: config.scrubEnv ?? SHELL_DEFAULTS.scrubEnv,
+    approvalTimeoutMs: Math.max(1000, config.approvalTimeoutMs ?? SHELL_DEFAULTS.approvalTimeoutMs),
   }
 }
 

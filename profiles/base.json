@@ -88,7 +88,10 @@
     },
     {
       "id": "app-runtime",
-      "path": "plugins/app-runtime"
+      "path": "plugins/app-runtime",
+      "config": {
+        "confirmationTimeoutMs": 1800000
+      }
     },
     {
       "id": "terminal",
@@ -139,6 +142,14 @@
       "path": "plugins/notify-desktop"
     },
     {
+      "id": "shell-wake",
+      "path": "plugins/shell-wake",
+      "config": {
+        "enabled": true,
+        "debounceMs": 200
+      }
+    },
+    {
       "id": "app-restart",
       "path": "plugins/app-restart"
     },
@@ -161,6 +172,28 @@
     {
       "id": "mcp-client",
       "path": "plugins/mcp-client"
+    },
+    {
+      "id": "supervisor-wechat",
+      "path": "plugins/supervisor-wechat"
+    },
+    {
+      "id": "supervisor",
+      "path": "plugins/supervisor",
+      "config": {
+        "enabled": true,
+        "dailyAt": "22:00",
+        "topWorkspaces": 5,
+        "usageWindowDays": 1,
+        "historyWindowDays": 7,
+        "lookbackHours": 24,
+        "maxIterations": 6,
+        "model": {
+          "provider": "kimi-code",
+          "model": "k3.1-pro",
+          "reasoning": "low"
+        }
+      }
     }
   ]
 }

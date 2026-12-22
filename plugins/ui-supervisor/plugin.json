@@ -1,0 +1,10 @@
+{
+  "id": "ui-supervisor",
+  "name": "管家状态",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "在顶栏显示管家状态（正常 / 巡检中 / 有异常 / 待巡检），并在右侧侧边栏显示「管家」面板（只读展示管家自行安排的待执行 wakeup 时间、原因与目标）",
+  "entry": "./src/index.ts",
+  "permissions": ["rpc:supervisor:status"]
+}

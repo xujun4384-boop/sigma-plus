@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
-import type { UiContext, UiPluginDefinition } from '@sigma-plus/ui'
+import type { UiContext, UiModelInfo, UiPluginDefinition } from '@sigma-plus/ui'
 
 const PLUGIN = 'app-runtime'
 const POLL_MS = 2000
@@ -395,6 +395,18 @@ const STYLE = `
 .op-confirm-actions .op-stop { padding: 3px 10px; }
 .op-confirm-result { color: var(--text-muted); font-size: 11px; }
 .op-composer { flex: none; padding: 8px 12px 10px; border-top: 1px solid var(--border); background: var(--bg); }
+/* 提问表单的挂载点：由 ui-ask-user 渲染，空时完全不占位。 */
+.op-ask { flex: none; padding: 0 12px; }
+.op-ask:empty { display: none; }
+.op-model-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.op-model-row[hidden] { display: none; }
+.op-model-label { color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.op-model-select {
+  max-width: 280px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface); color: var(--text); font: inherit; font-size: 11px; padding: 3px 6px;
+}
+.op-model-select:disabled { opacity: .6; }
+.op-reasoning-select { max-width: 140px; }
 .op-input {
   width: 100%; box-sizing: border-box; min-height: 38px; max-height: 160px; resize: none;
   border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text);
@@ -525,7 +537,8 @@ function createChatPanel(
   sendButton.textContent = '发送'
   bar.append(hint, chatStatus, stopButton, sendButton)
   form.append(input, bar)
-  root.append(log, jump, form)
+  const askHost = el('div', 'op-ask')
+  root.append(log, jump, askHost, form)
   host.append(root)
 
   let disposed = false
@@ -980,6 +993,9 @@ function createChatPanel(
         column.append(empty)
       }
       setRunning(open.running, open.queued)
+      // 登记本面板为该 Operator 会话提问表单的内联挂载点：Operator 里的 ask_user_question
+      // 由 ui-ask-user 渲染到这个位置，否则选项表单在 Operator 页没有落点。
+      context.events.emit('question/host', { sessionId: open.sessionId, element: askHost })
       tuneComposer()
       void tick()
     } catch (error) {
@@ -1023,6 +1039,7 @@ function createChatPanel(
       if (timer !== undefined) window.clearTimeout(timer)
       runs.clear()
       toolCards.clear()
+      context.events.emit('question/host', null)
     },
   }
 }
@@ -1223,13 +1240,22 @@ function renderAppsPanel(mount: HTMLElement, context: UiContext): () => void {
   appBuilderButton.title = '打开这个 App 的专属 CLI Manager 会话'
   headRow.append(appName, statusPill, spacer, startButton, stopAppButton, reloadButton, appBuilderButton)
   const meta = el('div', 'op-meta')
+  const modelRow = el('div', 'op-model-row')
+  modelRow.hidden = true
+  const modelLabel = el('span', 'op-model-label')
+  modelLabel.textContent = 'Operator 模型'
+  const modelSelect = el('select', 'op-model-select')
+  modelSelect.title = 'App Operator 使用的模型；可单独指定，也可跟随全局模型'
+  const reasoningSelect = el('select', 'op-model-select op-reasoning-select')
+  reasoningSelect.title = 'Operator 思考档位'
+  modelRow.append(modelLabel, modelSelect, reasoningSelect)
   const toggle = el('label', 'op-toggle')
   const autostart = document.createElement('input')
   autostart.type = 'checkbox'
   const autostartText = el('span', '')
   autostartText.textContent = '随 Plus 启动'
   toggle.append(autostart, autostartText)
-  head.append(headRow, meta, toggle)
+  head.append(headRow, meta, modelRow, toggle)
 
   const tabs = el('nav', 'op-tabs')
   const tabDefs: Array<{ id: Tab; label: string }> = [
@@ -1277,6 +1303,12 @@ function renderAppsPanel(mount: HTMLElement, context: UiContext): () => void {
   let revision = ''
   let commandsRevision = ''
   let fallbackModel = ''
+  let models: UiModelInfo[] = []
+  let modelsReady = false
+  let modelsLoading = false
+  let modelSaving = false
+  let modelOptionKey = ''
+  const modelByValue = new Map<string, UiModelInfo>()
   let bootstrapped = false
   const unread = new Map<string, number>()
   const seenReports = new Map<string, string>()
@@ -1290,6 +1322,111 @@ function renderAppsPanel(mount: HTMLElement, context: UiContext): () => void {
     }
   }
 
+  const keyOfModel = (provider: string, model: string): string => `${provider}\u0000${model}`
+
+  const ensureModels = (): void => {
+    if (modelsReady || modelsLoading) return
+    const list = context.bridge?.listModels
+    if (!list) {
+      modelsReady = true
+      return
+    }
+    modelsLoading = true
+    void list().then((items) => {
+      models = Array.isArray(items) ? items : []
+    }).catch(() => {
+      models = []
+    }).finally(() => {
+      modelsLoading = false
+      modelsReady = true
+      if (!disposed) syncHeader()
+    })
+  }
+
+  const fillReasoningOptions = (efforts: readonly string[], value: string): void => {
+    reasoningSelect.replaceChildren()
+    const defaultOption = document.createElement('option')
+    defaultOption.value = ''
+    defaultOption.textContent = '默认思考档位'
+    reasoningSelect.append(defaultOption)
+    for (const effort of efforts) {
+      const option = document.createElement('option')
+      option.value = effort
+      option.textContent = effort
+      reasoningSelect.append(option)
+    }
+    if (value && !efforts.includes(value)) {
+      const option = document.createElement('option')
+      option.value = value
+      option.textContent = `当前：${value}`
+      reasoningSelect.append(option)
+    }
+    reasoningSelect.value = value
+  }
+
+  const syncModelControls = (current: AppDetail): void => {
+    ensureModels()
+    if (!modelsReady || models.length === 0) {
+      modelRow.hidden = true
+      return
+    }
+    const session = current.manifest?.session
+    const currentProvider = typeof session?.provider === 'string' ? session.provider : ''
+    const currentModel = typeof session?.model === 'string' ? session.model : ''
+    const currentReasoning = typeof session?.reasoning === 'string' ? session.reasoning : ''
+    const currentKey = currentProvider && currentModel ? keyOfModel(currentProvider, currentModel) : ''
+    const signature = [
+      current.id, currentProvider, currentModel, currentReasoning, fallbackModel, String(models.length),
+    ].join('\u0001')
+    if (signature !== modelOptionKey) {
+      modelOptionKey = signature
+      modelByValue.clear()
+      modelSelect.replaceChildren()
+      const follow = document.createElement('option')
+      follow.value = ''
+      follow.textContent = fallbackModel ? `跟随全局模型（${fallbackModel}）` : '跟随全局模型'
+      modelSelect.append(follow)
+      const groups = new Map<string, { label: string; items: UiModelInfo[] }>()
+      for (const model of models) {
+        const group = groups.get(model.provider) ?? { label: model.providerName ?? model.provider, items: [] }
+        group.items.push(model)
+        groups.set(model.provider, group)
+      }
+      // option 的值用序号，避免控制字符在 DOM 中被改写导致选回错模型。
+      let index = 0
+      let currentValue = ''
+      for (const group of groups.values()) {
+        const optgroup = document.createElement('optgroup')
+        optgroup.label = group.label
+        for (const model of group.items) {
+          const value = `m${index++}`
+          modelByValue.set(value, model)
+          if (keyOfModel(model.provider, model.id) === currentKey) currentValue = value
+          const option = document.createElement('option')
+          option.value = value
+          option.textContent = model.name && model.name !== model.id ? `${model.name}（${model.id}）` : model.id
+          optgroup.append(option)
+        }
+        modelSelect.append(optgroup)
+      }
+      if (currentKey && !currentValue) {
+        currentValue = 'cur'
+        const optgroup = document.createElement('optgroup')
+        optgroup.label = '当前配置（不在可用模型列表）'
+        const option = document.createElement('option')
+        option.value = 'cur'
+        option.textContent = `${currentProvider}/${currentModel}${currentReasoning ? `（${currentReasoning}）` : ''}`
+        optgroup.append(option)
+        modelSelect.append(optgroup)
+      }
+      modelSelect.value = currentValue
+      fillReasoningOptions(modelByValue.get(currentValue)?.reasoningEfforts ?? [], currentReasoning)
+    }
+    modelRow.hidden = false
+    modelSelect.disabled = modelSaving
+    reasoningSelect.disabled = modelSaving || modelSelect.value === ''
+  }
+
   const syncHeader = (): void => {
     if (selected === DRAFT_APP_ID && activeDraft) {
       appName.textContent = activeDraft.name
@@ -1297,6 +1434,7 @@ function renderAppsPanel(mount: HTMLElement, context: UiContext): () => void {
       statusPill.dataset.status = 'starting'
       meta.textContent = '尚未创建 · 在 CLI Manager 里描述需求，创建后自动替换'
       toggle.hidden = true
+      modelRow.hidden = true
       startButton.disabled = true
       stopAppButton.disabled = true
       reloadButton.disabled = true
@@ -1310,6 +1448,7 @@ function renderAppsPanel(mount: HTMLElement, context: UiContext): () => void {
       statusPill.dataset.status = ''
       meta.textContent = ''
       toggle.hidden = true
+      modelRow.hidden = true
       startButton.disabled = true
       stopAppButton.disabled = true
       reloadButton.disabled = true
@@ -1336,6 +1475,7 @@ function renderAppsPanel(mount: HTMLElement, context: UiContext): () => void {
     stopAppButton.disabled = current.status !== 'running' && current.status !== 'starting'
     reloadButton.disabled = false
     appBuilderButton.disabled = false
+    syncModelControls(current)
   }
 
   const renderList = (): void => {
@@ -1781,6 +1921,54 @@ function renderAppsPanel(mount: HTMLElement, context: UiContext): () => void {
       .catch((error: unknown) => {
         sideStatus.textContent = `设置失败：${descriptionOf(error)}`
       })
+  })
+  const saveOperatorModel = (provider: string, model: string, reasoning: string): void => {
+    if (!detail || modelSaving) return
+    const appId = detail.id
+    modelSaving = true
+    modelSelect.disabled = true
+    reasoningSelect.disabled = true
+    void rpc(context, 'set_operator_model', { appId, provider, model, reasoning })
+      .then(() => {
+        sideStatus.textContent = provider && model ? 'Operator 模型已更新' : 'Operator 已改为跟随全局模型'
+        return refreshAll(true)
+      })
+      .catch((error: unknown) => {
+        sideStatus.textContent = `保存失败：${descriptionOf(error)}`
+      })
+      .finally(() => {
+        modelSaving = false
+        if (disposed) return
+        modelOptionKey = ''
+        syncHeader()
+      })
+  }
+  modelSelect.addEventListener('change', () => {
+    if (!detail) return
+    const value = modelSelect.value
+    if (value === '') {
+      fillReasoningOptions([], '')
+      saveOperatorModel('', '', '')
+      return
+    }
+    const picked = modelByValue.get(value)
+    if (!picked) return
+    const efforts = picked.reasoningEfforts ?? []
+    const previous = reasoningSelect.value
+    const reasoning = previous && efforts.includes(previous)
+      ? previous
+      : picked.defaultReasoning && efforts.includes(picked.defaultReasoning)
+        ? picked.defaultReasoning
+        : ''
+    fillReasoningOptions(efforts, reasoning)
+    reasoningSelect.disabled = modelSaving
+    saveOperatorModel(picked.provider, picked.id, reasoning)
+  })
+  reasoningSelect.addEventListener('change', () => {
+    if (!detail) return
+    const picked = modelByValue.get(modelSelect.value)
+    if (!picked) return
+    saveOperatorModel(picked.provider, picked.id, reasoningSelect.value)
   })
 
   syncTabs()

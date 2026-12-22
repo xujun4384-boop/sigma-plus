@@ -446,7 +446,7 @@ export class AppHost {
     appId: string,
     message: string,
     route?: OperatorRoute,
-  ): Promise<{ ok: true; seq: number; queued: number }> {
+  ): Promise<{ ok: true; seq: number; queued: number; runId: string }> {
     const app = this.#get(appId)
     this.#setRoute(app, route)
     const text = message.trim()
@@ -459,7 +459,7 @@ export class AppHost {
     app.jobs.push({ kind: 'message', runId, text })
     this.#changed(appId)
     void this.#drain(app)
-    return { ok: true, seq, queued: app.jobs.length }
+    return { ok: true, seq, queued: app.jobs.length, runId }
   }
 
   /** 读取基线之后的流式片段；片段只用于实时展示，持久化仍以会话日志为准。 */
@@ -691,6 +691,36 @@ export class AppHost {
     const app = this.#get(id)
     const manifest = await readAppManifest(app.dir)
     const next: AppManifest = { ...manifest, autostart }
+    await writeTextFile(join(app.dir, 'app.json'), `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    app.manifest = next
+    this.#changed(id)
+    return this.#summary(app)
+  }
+
+  /** 设置 App Operator 的模型路由并写回 app.json 的 session；三项都留空表示跟随全局模型。 */
+  async setOperatorModel(
+    id: string,
+    route: { provider?: string; model?: string; reasoning?: string },
+  ): Promise<AppSummary> {
+    const app = this.#get(id)
+    const manifest = await readAppManifest(app.dir)
+    const provider = route.provider?.trim() ?? ''
+    const model = route.model?.trim() ?? ''
+    const reasoning = route.reasoning?.trim() ?? ''
+    const session = { ...(manifest.session ?? {}) }
+    if (provider && model) {
+      session.provider = provider
+      session.model = model
+      if (reasoning) session.reasoning = reasoning
+      else delete session.reasoning
+    } else {
+      delete session.provider
+      delete session.model
+      delete session.reasoning
+    }
+    const keepSession = Object.keys(session).length > 0
+    const next: AppManifest = { ...manifest, ...(keepSession ? { session } : {}) }
+    if (!keepSession) delete next.session
     await writeTextFile(join(app.dir, 'app.json'), `${JSON.stringify(next, null, 2)}\n`, 'utf8')
     app.manifest = next
     this.#changed(id)

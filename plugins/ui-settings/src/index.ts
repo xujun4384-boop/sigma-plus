@@ -1,11 +1,25 @@
 import type {
   UiJsonSchema,
   UiLlmPreset,
+  UiModelInfo,
   UiPluginDefinition,
   UiPluginDescriptor,
   UiThemeMode,
 } from '@sigma-plus/ui'
 import { defaultValueOf, renderSchemaForm } from './form.ts'
+
+/** 识别形如 { provider, model, reasoning } 的模型配置字段，由模型选择器单独渲染。 */
+function isModelSelectorSchema(schema: UiJsonSchema | undefined): boolean {
+  if (!schema || schema.type !== 'object' || !schema.properties) return false
+  const { provider, model, reasoning } = schema.properties
+  if (!provider || !model || !reasoning) return false
+  return provider.type === 'string' && model.type === 'string' && reasoning.type === 'string'
+}
+
+function modelMultiplierLabel(value: number | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return ''
+  return value === 0 ? '免费' : `${value}x`
+}
 
 /** 设置展开状态与当前页放在模块级：面板重渲染不会关掉设置。 */
 let settingsOpen = false
@@ -1518,10 +1532,188 @@ const plugin: UiPluginDefinition = {
 
         const draft = structuredClone(info.config ?? {}) as Record<string, unknown>
 
+        let modelsPromise: Promise<UiModelInfo[]> | undefined
+        const loadModels = (): Promise<UiModelInfo[]> => {
+          if (!modelsPromise) {
+            modelsPromise = (context.bridge?.listModels?.() ?? Promise.resolve([])).catch(() => [])
+          }
+          return modelsPromise
+        }
+
+        const renderModelPicker = (fieldKey: string, field: UiJsonSchema): HTMLElement => {
+          const wrapper = document.createElement('div')
+          wrapper.className = 'settings-field'
+          wrapper.dataset.field = fieldKey
+          const label = document.createElement('label')
+          label.className = 'settings-field-label'
+          label.textContent = field.title ?? fieldKey
+          wrapper.append(label)
+          if (field.description) {
+            const hint = document.createElement('div')
+            hint.className = 'settings-field-hint'
+            hint.textContent = field.description
+            wrapper.append(hint)
+          }
+          const controls = document.createElement('div')
+          controls.className = 'settings-row'
+          const loading = document.createElement('span')
+          loading.className = 'settings-hint'
+          loading.textContent = '正在加载模型列表…'
+          controls.append(loading)
+          wrapper.append(controls)
+
+          void loadModels().then((models) => {
+            if (!wrapper.isConnected) return
+            controls.replaceChildren()
+            if (models.length === 0) {
+              controls.remove()
+              const fallback = document.createElement('div')
+              wrapper.append(fallback)
+              renderSchemaForm(fallback, { type: 'object', properties: { [fieldKey]: field } }, draft, () => undefined)
+              return
+            }
+            const current = draft[fieldKey] && typeof draft[fieldKey] === 'object' && !Array.isArray(draft[fieldKey])
+              ? draft[fieldKey] as Record<string, unknown>
+              : {}
+            const currentProvider = typeof current.provider === 'string' ? current.provider : ''
+            const currentModel = typeof current.model === 'string' ? current.model : ''
+            const currentReasoning = typeof current.reasoning === 'string' ? current.reasoning : ''
+            const keyOf = (provider: string, model: string): string => `${provider}\u0000${model}`
+            const modelByKey = new Map<string, UiModelInfo>()
+            for (const model of models) modelByKey.set(keyOf(model.provider, model.id), model)
+
+            const modelSelect = document.createElement('select')
+            modelSelect.className = 'settings-select'
+            modelSelect.dataset.control = `${fieldKey}-model`
+            modelSelect.title = field.title ?? '选择模型'
+            const placeholder = document.createElement('option')
+            placeholder.value = ''
+            placeholder.textContent = '未选择（留空）'
+            modelSelect.append(placeholder)
+
+            const byProvider = new Map<string, { label: string; items: UiModelInfo[] }>()
+            for (const model of models) {
+              const groupKey = model.provider
+              const group = byProvider.get(groupKey) ?? { label: model.providerName ?? model.provider, items: [] }
+              group.items.push(model)
+              byProvider.set(groupKey, group)
+            }
+            for (const group of byProvider.values()) {
+              const optgroup = document.createElement('optgroup')
+              optgroup.label = group.label
+              for (const model of group.items) {
+                const option = document.createElement('option')
+                option.value = keyOf(model.provider, model.id)
+                const multiplier = modelMultiplierLabel(model.displayMultiplier)
+                const display = model.name && model.name !== model.id ? `${model.name}（${model.id}）` : model.id
+                option.textContent = `${display}${multiplier ? ` · ${multiplier}` : ''}`
+                optgroup.append(option)
+              }
+              modelSelect.append(optgroup)
+            }
+            const currentKey = currentProvider && currentModel ? keyOf(currentProvider, currentModel) : ''
+            if (currentKey && !modelByKey.has(currentKey)) {
+              const optgroup = document.createElement('optgroup')
+              optgroup.label = '当前配置（不在可用模型列表）'
+              const option = document.createElement('option')
+              option.value = currentKey
+              option.textContent = `${currentProvider}/${currentModel}${currentReasoning ? `（${currentReasoning}）` : ''}`
+              optgroup.append(option)
+              modelSelect.append(optgroup)
+            }
+            modelSelect.value = currentKey
+
+            const reasoningSelect = document.createElement('select')
+            reasoningSelect.className = 'settings-select'
+            reasoningSelect.dataset.control = `${fieldKey}-reasoning`
+            reasoningSelect.title = '思考档位'
+            controls.append(modelSelect, reasoningSelect)
+
+            const writeValue = (provider: string, model: string, reasoning: string): void => {
+              if (!provider || !model) return
+              draft[fieldKey] = {
+                ...(current && typeof current === 'object' ? current : {}),
+                provider,
+                model,
+                reasoning,
+              }
+            }
+
+            const renderReasoningOptions = (modelInfo: UiModelInfo | undefined, value: string): void => {
+              const efforts = modelInfo?.reasoningEfforts ?? []
+              reasoningSelect.replaceChildren()
+              const defaultOption = document.createElement('option')
+              defaultOption.value = ''
+              defaultOption.textContent = '默认思考档位'
+              reasoningSelect.append(defaultOption)
+              for (const effort of efforts) {
+                const option = document.createElement('option')
+                option.value = effort
+                option.textContent = effort
+                reasoningSelect.append(option)
+              }
+              if (value && !efforts.includes(value)) {
+                const option = document.createElement('option')
+                option.value = value
+                option.textContent = `当前：${value}`
+                reasoningSelect.append(option)
+              }
+              reasoningSelect.value = value
+            }
+
+            renderReasoningOptions(modelByKey.get(currentKey), currentReasoning)
+
+            modelSelect.addEventListener('change', () => {
+              const selected = modelByKey.get(modelSelect.value)
+              if (!selected) {
+                if (modelSelect.value === '') {
+                  delete draft[fieldKey]
+                  renderReasoningOptions(undefined, '')
+                }
+                return
+              }
+              const efforts = selected.reasoningEfforts ?? []
+              const previousReasoning = reasoningSelect.value
+              const fallbackReasoning = previousReasoning && efforts.includes(previousReasoning)
+                ? previousReasoning
+                : selected.defaultReasoning && efforts.includes(selected.defaultReasoning)
+                  ? selected.defaultReasoning
+                  : ''
+              renderReasoningOptions(selected, fallbackReasoning)
+              writeValue(selected.provider, selected.id, fallbackReasoning)
+            })
+            reasoningSelect.addEventListener('change', () => {
+              const selected = modelByKey.get(modelSelect.value)
+              if (!selected) return
+              writeValue(selected.provider, selected.id, reasoningSelect.value)
+            })
+          })
+          return wrapper
+        }
+
+        const modelFields: Array<[string, UiJsonSchema]> = []
+        const schemaForForm = structuredClone(info.configSchema) as UiJsonSchema
+        if (schemaForForm.properties) {
+          for (const [key, field] of Object.entries(schemaForForm.properties)) {
+            if (!isModelSelectorSchema(field)) continue
+            modelFields.push([key, field])
+            delete schemaForForm.properties[key]
+          }
+        }
+        if (modelFields.length > 0) {
+          const modelSection = document.createElement('div')
+          modelSection.className = 'settings-section'
+          for (const [key, field] of modelFields) modelSection.append(renderModelPicker(key, field))
+          content.append(modelSection)
+        }
+
         const form = document.createElement('div')
         form.className = 'settings-section'
-        renderSchemaForm(form, info.configSchema, draft, () => undefined)
-        content.append(form)
+        const hasFormFields = Object.keys(schemaForForm.properties ?? {}).length > 0
+        if (hasFormFields) {
+          renderSchemaForm(form, schemaForForm, draft, () => undefined)
+          content.append(form)
+        }
 
         const footer = document.createElement('div')
         footer.className = 'settings-footer'

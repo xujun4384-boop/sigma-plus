@@ -1,8 +1,9 @@
-import type {
-  UiPluginDefinition,
-  UiQuestionAnswerItem,
-  UiQuestionItem,
-  UiQuestionRequest,
+import {
+  trackActiveSession,
+  type UiPluginDefinition,
+  type UiQuestionAnswerItem,
+  type UiQuestionItem,
+  type UiQuestionRequest,
 } from '@sigma-plus/ui'
 
 const STYLE = `
@@ -186,13 +187,43 @@ const plugin: UiPluginDefinition = {
       let current: UiQuestionRequest | null = null
       let disposed = false
       let badge: HTMLButtonElement | null = null
+      // 提问只在其所属会话打开时显示；切走时挂回队列，切回来再显示。
+      const session = trackActiveSession(context)
+      // 其它面板（例如 App Operator）可以登记一个内联挂载点，承载自己会话的提问表单。
+      let inlineHost: { sessionId: string; element?: HTMLElement } | null = null
+      const hostedInline = (request: UiQuestionRequest): boolean => (
+        inlineHost !== null && request.sessionId === inlineHost.sessionId
+      )
+      const matches = (request: UiQuestionRequest): boolean => (
+        hostedInline(request) || session.matches(request.sessionId)
+      )
+
+      // 草稿按请求保存：挂载点迁移（换面板）后重画不丢已填内容。
+      const draftsByRequest = new Map<string, Map<string, AnswerDraft>>()
+      const draftsFor = (requestId: string): Map<string, AnswerDraft> => {
+        const existing = draftsByRequest.get(requestId)
+        if (existing) return existing
+        const created = new Map<string, AnswerDraft>()
+        draftsByRequest.set(requestId, created)
+        return created
+      }
+
+      /** 表单挂载位置：登记的宿主面板优先，其次聊天输入区；都没有时退回全屏遮罩。 */
+      const mountTargetOf = (request: UiQuestionRequest): HTMLElement | null => {
+        if (hostedInline(request)) {
+          const element = inlineHost?.element
+          return element && element.isConnected ? element : null
+        }
+        return document.querySelector<HTMLElement>('.chat-ask')
+      }
 
       const updateBadge = async (): Promise<void> => {
         try {
           const list = await bridge.pending()
           if (disposed || !badge) return
-          badge.hidden = list.length === 0
-          badge.textContent = `待回答 ${list.length}`
+          const count = list.filter((request) => request.id !== current?.id && matches(request)).length
+          badge.hidden = count === 0
+          badge.textContent = `待回答 ${count}`
         } catch {
           if (badge) badge.hidden = true
         }
@@ -223,19 +254,61 @@ const plugin: UiPluginDefinition = {
 
       const showNext = (): void => {
         if (disposed || current !== null) return
-        const next = queue.shift()
+        const index = queue.findIndex(matches)
+        if (index < 0) return
+        const [next] = queue.splice(index, 1)
         if (!next) return
         current = next
         renderRequest(next)
       }
 
       const finish = (request: UiQuestionRequest): void => {
-        current = null
-        closeOverlay()
-        showNext()
-        // 同一请求不会再来；清掉可能残留的排队副本。
+        if (current?.id === request.id) {
+          current = null
+          closeOverlay()
+        }
+        // 同一请求不会再来；清掉可能残留的排队副本与草稿。
         const index = queue.findIndex((item) => item.id === request.id)
         if (index >= 0) queue.splice(index, 1)
+        draftsByRequest.delete(request.id)
+        showNext()
+        void updateBadge()
+      }
+
+      const suspendCurrent = (): void => {
+        if (current === null) return
+        const suspended = current
+        current = null
+        closeOverlay()
+        if (!queue.some((item) => item.id === suspended.id)) queue.unshift(suspended)
+      }
+
+      const onSessionChange = (): void => {
+        if (disposed) return
+        if (current !== null && !matches(current)) suspendCurrent()
+        showNext()
+        void updateBadge()
+      }
+
+      // 挂载点变化：当前表单已不属于可见范围就挂回队列；只是换了位置（例如切到 Operator 面板）就原地重画，草稿保留。
+      const onHostChange = (payload?: { sessionId?: unknown; element?: unknown } | null): void => {
+        if (disposed) return
+        const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
+        const element = payload?.element instanceof HTMLElement ? payload.element : undefined
+        inlineHost = sessionId ? { sessionId, ...(element ? { element } : {}) } : null
+        if (current !== null) {
+          if (!matches(current)) suspendCurrent()
+          else if (!overlay || overlay.parentElement !== mountTargetOf(current)) renderRequest(current)
+        }
+        // 面板刚打开时可能已有挂起的问题：补画一遍。
+        showNext()
+        void bridge.pending()
+          .then((list) => {
+            if (disposed) return
+            for (const request of list) enqueue(request)
+            void updateBadge()
+          })
+          .catch(() => undefined)
         void updateBadge()
       }
 
@@ -249,12 +322,12 @@ const plugin: UiPluginDefinition = {
         closeOverlay()
         const root = document.createElement('div')
         root.dataset.questionId = request.id
-        const chatHost = document.querySelector<HTMLElement>('.chat-ask')
-        if (chatHost) {
+        const target = mountTargetOf(request)
+        if (target) {
           root.className = 'askuser-inline'
-          chatHost.append(root)
+          target.append(root)
         } else {
-          // 聊天面板不可用（例如被关掉）时才退回全屏遮罩。
+          // 面板/聊天区都不可用时退回全屏遮罩。
           root.className = 'askuser-overlay'
           document.body.append(root)
         }
@@ -316,7 +389,7 @@ const plugin: UiPluginDefinition = {
           countdownTimer = setInterval(tick, 1000)
         }
 
-        const drafts = new Map<string, AnswerDraft>()
+        const drafts = draftsFor(request.id)
         const draftOf = (question: UiQuestionItem): AnswerDraft => {
           const existing = drafts.get(question.id)
           if (existing) return existing
@@ -571,12 +644,19 @@ const plugin: UiPluginDefinition = {
       // 聊天面板重渲染后会给出新的挂载点：把仍在作答的表单挪过去，草稿不丢。
       const offChatReady = context.events.on<{ element?: HTMLElement }>('chat/ready', (payload) => {
         const host = payload?.element
+        // 提问由其它面板（Operator 等）内联承载时不改挂到聊天区。
         if (!host || !overlay || overlay.parentElement === host) return
+        if (current !== null && hostedInline(current)) return
         overlay.className = 'askuser-inline'
         host.append(overlay)
       })
+      // 其它面板登记/撤销提问挂载点：让它们自己会话的提问表单落在面板里。
+      const offHost = context.events.on<{ sessionId?: unknown; element?: unknown } | null>('question/host', (payload) => {
+        onHostChange(payload)
+      })
 
       ensureBadge()
+      const offSession = session.onChange(onSessionChange)
       void bridge.pending()
         .then((list) => {
           if (disposed) return
@@ -590,8 +670,13 @@ const plugin: UiPluginDefinition = {
         offRequest()
         offSettled?.()
         offChatReady()
+        offHost()
+        offSession()
+        session.dispose()
         queue.length = 0
         current = null
+        draftsByRequest.clear()
+        inlineHost = null
         closeOverlay()
         badge?.remove()
         badge = null

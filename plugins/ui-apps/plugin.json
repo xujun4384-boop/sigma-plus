@@ -14,6 +14,7 @@
     "rpc:app-runtime:stop",
     "rpc:app-runtime:reload",
     "rpc:app-runtime:set_autostart",
+    "rpc:app-runtime:set_operator_model",
     "rpc:app-runtime:command",
     "rpc:app-runtime:operator_open",
     "rpc:app-runtime:operator_send",

@@ -123,6 +123,10 @@
     {
       "id": "ui-mascot",
       "path": "plugins/ui-mascot"
+    },
+    {
+      "id": "ui-supervisor",
+      "path": "plugins/ui-supervisor"
     }
   ]
 }

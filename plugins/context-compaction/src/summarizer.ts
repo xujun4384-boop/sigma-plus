@@ -1,5 +1,7 @@
 import {
   errorMessage,
+  estimateTokens,
+  promptBudget,
   type LlmMessage,
   type LlmModelInfo,
   type LlmRouter,
@@ -9,15 +11,27 @@ import {
 /**
  * 摘要器：把被折叠的历史压成一份结构化 checkpoint。
  *
- * 两个刻意的设计：
+ * 三个刻意的设计：
  * 1. **复用前缀**：摘要请求带上与主请求相同的 system 与 tools，
  *    这样 provider 侧的提示缓存能命中同一段前缀（省一次冷启动的昂贵输入）。
- * 2. **shrink 校验**：摘要必须真的比被折叠内容短，且不能为空。
- *    不满足就放弃这次压缩（宁可再跑一轮，也不要把历史换成一份更长的「摘要」）。
+ * 2. **保留完整原文**：默认不再按固定 12000 字符截断；只有确实超出摘要模型窗口时，
+ *    才按 token 预算保留头尾、省略中间（并标明省略量）。
+ * 3. **shrink 校验**：摘要必须真的比被折叠内容短，且不能为空。
+ *    不满足或输出被 max-tokens 截断就放弃这次压缩。
  */
 
+export const DEFAULT_MAX_SUMMARY_CHARS = 12000
+
+/** 按模型输入预算计算摘要正文的字符上限（默认 12000，小窗口模型按比例收紧）。 */
+export function resolveSummaryCharLimit(configured: number | undefined, budget: number | undefined): number {
+  const wanted = configured ?? DEFAULT_MAX_SUMMARY_CHARS
+  if (budget === undefined || !Number.isFinite(budget) || budget <= 0) return wanted
+  const dynamic = Math.max(1000, Math.floor(budget * 0.15))
+  return Math.max(200, Math.min(wanted, dynamic))
+}
+
 export interface SummarizeConfig {
-  /** 送给摘要模型的原文上限（字符）。 */
+  /** 送给摘要模型的原文上限（字符）；0 或省略表示按摘要模型窗口自适应。 */
   maxTranscriptChars?: number
   /** 摘要本身的字符上限；超过就视为失败。 */
   maxSummaryChars?: number
@@ -43,10 +57,16 @@ export const SUMMARY_INSTRUCTION = [
   '按下面 8 个段落输出，每段用「【段名】」开头：',
   ...SUMMARY_SECTIONS.map((line) => `  ${line}`),
   '要求：',
-  '- 只写仍然有用的事实；已被推翻或只是寒暄的内容不要写。',
-  '- 保留具体的路径、命令、参数、数值与结论，不要泛泛而谈。',
+  '- 只写仍然有用的事实；已被推翻或只是寒暄的内容不要写。但在保留有用细节的前提下，整体必须明显短于折叠前的原文。',
+  '- 尽可能保留细节，不要为了简短省略关键步骤、结论和约束；宁可条目细一点，也不要写成空泛概括。',
+  '- 用户的关键原话与后续纠偏要逐字引用（用引号标出），不要只写概括；用户改变主意或补充要求的地方必须明确写出。',
+  '- 文件路径、目录、命令、参数、报错字符串、标识符、数值、函数签名与关键代码片段必须原样保留，不能改写或省略。',
+  '- 对做过的工具调用，写清「为什么做、改了什么、结果/产物在哪里」；关键文件段落要给出精确路径与关键位置（必要时附必要代码片段或行号）。',
+  '- 如果原文中已经包含旧 checkpoint（例如带【原始目标】等段落或 <compacted-summary> 标签的摘要），把它当作已有摘要：保留仍然有效的事实、删掉已过时内容，与新信息合并成一份完整 checkpoint，不要原样照抄或简单堆叠。',
   '- 没有内容的段落写「无」，不要省略段落。',
+  '- 不要在 checkpoint 中提及「压缩」「上下文压缩」「摘要请求」这件事本身；直接写任务状态。',
   '- 只输出这份 checkpoint 本身，不要开场白、不要调用任何工具。',
+  '- 注意：这是一次上下文压缩摘要请求，不是继续原任务；请以本指令为准，不要沿用原系统提示词里的输出格式（例如只输出 JSON），只输出这份 checkpoint 文本。',
 ].join('\n')
 
 export interface SummaryOutcome {
@@ -82,12 +102,74 @@ function describe(message: LlmMessage): string {
   }
 }
 
-/** 超长原文保留开头（目标）与结尾（最近状态），中间省略。 */
+/** 超长原文保留开头（目标）与结尾（最近状态），中间省略（显式配置字符上限时使用）。 */
 export function clampTranscript(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
   const head = Math.floor(maxChars * 0.3)
   const tail = maxChars - head
   return `${text.slice(0, head)}\n…（中间省略 ${text.length - maxChars} 字符）…\n${text.slice(-tail)}`
+}
+
+function takeHeadByTokens(text: string, budget: number): string {
+  if (budget <= 0) return ''
+  let ascii = 0
+  let wide = 0
+  let end = 0
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0
+    if (code <= 0x7f) ascii += 1
+    else wide += 1
+    if (Math.ceil(ascii / 4) + wide > budget) break
+    end += char.length
+  }
+  return text.slice(0, end)
+}
+
+function takeTailByTokens(text: string, budget: number): string {
+  if (budget <= 0) return ''
+  const chars = [...text]
+  let ascii = 0
+  let wide = 0
+  let start = chars.length
+  for (let index = chars.length - 1; index >= 0; index -= 1) {
+    const char = chars[index] ?? ''
+    const code = char.codePointAt(0) ?? 0
+    if (code <= 0x7f) ascii += 1
+    else wide += 1
+    if (Math.ceil(ascii / 4) + wide > budget) break
+    start = index
+  }
+  return chars.slice(start).join('')
+}
+
+/**
+ * 按 token 预算截断原文：只有确实超过预算时才省略中段，保留开头与结尾。
+ * 与 clampTranscript 不同，这里按 token 估算控制大小，避免不同语言被字符数误伤。
+ */
+export function clampTranscriptToTokens(text: string, maxTokens: number): string {
+  if (maxTokens <= 0) return ''
+  if (estimateTokens(text) <= maxTokens) return text
+  const headBudget = Math.floor(maxTokens * 0.3)
+  const tailBudget = maxTokens - headBudget
+  const head = takeHeadByTokens(text, headBudget)
+  const tail = takeTailByTokens(text, tailBudget)
+  const omitted = text.length - head.length - tail.length
+  if (omitted <= 0) return text
+  return `${head}\n…（中间省略 ${omitted} 字符，原文超出摘要模型窗口）…\n${tail}`
+}
+
+/** 摘要调用可用的原文 token 预算：按摘要模型输入预算扣除 system、tools 与指令本身。 */
+function transcriptTokenBudget(input: SummarizeInput): number {
+  const window = input.model.contextWindow
+  if (window === undefined || !Number.isFinite(window) || window <= 0) return 32000
+  const maxOutput = Math.max(input.model.maxOutputTokens ?? 0, 4096)
+  const requestBudget = promptBudget(input.model, { reserveTokens: 2048, maxOutputTokens: maxOutput }) ?? 0
+  const systemTokens = input.system.reduce((total, message) => (
+    total + (message.role === 'system' ? estimateTokens(message.content) : 0)
+  ), 0)
+  const toolsTokens = estimateTokens(input.tools.map((tool) => JSON.stringify(tool)).join('\n'))
+  const instructionTokens = estimateTokens(SUMMARY_INSTRUCTION) + 200
+  return Math.max(512, requestBudget - systemTokens - toolsTokens - instructionTokens)
 }
 
 /** 数一下 checkpoint 里出现了几个段落标题。 */
@@ -112,7 +194,7 @@ export function checkSummary(
   const text = summary.trim()
   if (!text) return { ok: false, reason: '摘要为空' }
 
-  const maxSummaryChars = options.maxSummaryChars ?? 4000
+  const maxSummaryChars = options.maxSummaryChars ?? DEFAULT_MAX_SUMMARY_CHARS
   if (text.length > maxSummaryChars) {
     return { ok: false, reason: `摘要过长（${text.length} > ${maxSummaryChars}）`, chars: text.length }
   }
@@ -153,10 +235,13 @@ export interface SummarizeInput {
 /** 调一次独立的 LLM，拿到 checkpoint 文本；失败抛错，由调用方决定退回。 */
 export async function summarize(input: SummarizeInput): Promise<string> {
   const config = input.config ?? {}
-  const maxChars = config.maxTranscriptChars ?? 12000
+  const explicitMaxChars = config.maxTranscriptChars ?? 0
   const reusePrefix = config.reusePrefix ?? true
 
-  const body = clampTranscript(input.transcript, maxChars)
+  // 默认按摘要模型窗口自适应；只有显式配置了正数才按固定字符上限截断。
+  const body = explicitMaxChars > 0
+    ? clampTranscript(input.transcript, explicitMaxChars)
+    : clampTranscriptToTokens(input.transcript, transcriptTokenBudget(input))
   const instruction: LlmMessage = {
     role: 'user',
     content: `${SUMMARY_INSTRUCTION}\n\n以下是需要压缩的对话：\n<transcript>\n${body}\n</transcript>`,
@@ -179,8 +264,10 @@ export async function summarize(input: SummarizeInput): Promise<string> {
     tools: reusePrefix ? input.tools : [],
   })) {
     if (chunk.type === 'text' && chunk.text) text += chunk.text
-    if (chunk.type === 'finish' && (chunk.reason === 'error' || chunk.reason === 'aborted')) {
-      failure = chunk.failure ? `${chunk.reason}: ${chunk.failure.message}` : chunk.reason
+    if (chunk.type === 'finish' && (chunk.reason === 'error' || chunk.reason === 'aborted' || chunk.reason === 'max-tokens')) {
+      failure = chunk.reason === 'max-tokens'
+        ? 'max-tokens: 摘要输出达到上限被截断（不接受不完整的 checkpoint）'
+        : chunk.failure ? `${chunk.reason}: ${chunk.failure.message}` : chunk.reason
     }
   }
 

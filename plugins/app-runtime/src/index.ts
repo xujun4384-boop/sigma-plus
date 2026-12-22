@@ -460,6 +460,22 @@ function registerRpc(ctx: Context, host: AppHost): void {
     },
   }, async (payload) => host.setAutostart(String(payload.appId), payload.autostart === true))
 
+  register('set_operator_model', '设置 App Operator 使用的模型（写回 app.json 的 session，留空表示跟随全局模型）', {
+    type: 'object',
+    required: ['appId'],
+    additionalProperties: false,
+    properties: {
+      appId: { type: 'string' },
+      provider: { type: 'string' },
+      model: { type: 'string' },
+      reasoning: { type: 'string' },
+    },
+  }, async (payload) => host.setOperatorModel(String(payload.appId), {
+    ...(typeof payload.provider === 'string' ? { provider: payload.provider } : {}),
+    ...(typeof payload.model === 'string' ? { model: payload.model } : {}),
+    ...(typeof payload.reasoning === 'string' ? { reasoning: payload.reasoning } : {}),
+  }))
+
   register('command', '向 App 发送命令', {
     type: 'object',
     required: ['appId', 'command'],

@@ -1640,11 +1640,10 @@ function delay(ms: number): Promise<void> {
   })
 }
 
-/**
- * 配置变更后重建内核：provider / 工具 / loop 全是插件，重建一次就生效，
- * 不需要用户重启整个应用。重建失败时保留错误日志，界面会退回"重启后生效"。
- */
-async function reloadKernel(): Promise<boolean> {
+let kernelReloading: Promise<boolean> | undefined
+let kernelReloadRequested = false
+
+async function performKernelReload(): Promise<boolean> {
   for (const run of runs.values()) run.controller.abort()
   runs.clear()
   remoteAgentOff?.dispose()
@@ -1663,6 +1662,33 @@ async function reloadKernel(): Promise<boolean> {
   } catch (error) {
     console.error('内核重新加载失败:', error)
     return false
+  }
+}
+
+/**
+ * 配置变更后重建内核：provider / 工具 / loop 全是插件，重建一次就生效，
+ * 不需要用户重启整个应用。重建失败时保留错误日志，界面会退回"重启后生效"。
+ *
+ * 同一时间只允许一次重建；重建期间再次请求会排到当前重建之后合并执行，
+ * 否则两个 startKernel 会并发写全局 kernel，导致服务重复注册与服务缺失。
+ */
+async function reloadKernel(): Promise<boolean> {
+  if (kernelReloading) {
+    kernelReloadRequested = true
+    return kernelReloading
+  }
+  kernelReloading = (async () => {
+    let result = true
+    do {
+      kernelReloadRequested = false
+      result = await performKernelReload()
+    } while (kernelReloadRequested && result)
+    return result
+  })()
+  try {
+    return await kernelReloading
+  } finally {
+    kernelReloading = undefined
   }
 }
 
@@ -1851,7 +1877,7 @@ async function bindRemoteAgentEvents(): Promise<void> {
 }
 
 async function startKernel(): Promise<void> {
-  kernel = await Kernel.create({
+  const next = await Kernel.create({
     projectRoot,
     profilePath: join(projectRoot, 'profiles', 'base.json'),
     homeDir,
@@ -1862,9 +1888,10 @@ async function startKernel(): Promise<void> {
       await userProfile.setConfig(pluginId, config)
     },
   })
-  await kernel.load()
-  provideWorkspaceBridge(kernel)
-  provideUnreadBridge(kernel)
+  await next.load()
+  kernel = next
+  provideWorkspaceBridge(next)
+  provideUnreadBridge(next)
   bindLlmSelectionEvents()
   bindApprovalEvents()
   bindMarketEvents()
@@ -1874,7 +1901,7 @@ async function startKernel(): Promise<void> {
   bindNotifyEvents()
   await bindRemoteAgentEvents()
   syncWorkspace()
-  console.log(`内核工具: ${kernel.tools.list().map((tool) => tool.name).join(', ') || '(无)'}`)
+  console.log(`内核工具: ${next.tools.list().map((tool) => tool.name).join(', ') || '(无)'}`)
 }
 
 /**

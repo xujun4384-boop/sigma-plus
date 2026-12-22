@@ -39,7 +39,7 @@ export interface OpenAiModelConfig {
   defaultReasoning?: string
   /** 该档位要并入请求体的参数；优先于路由级 compat.reasoningField。 */
   reasoningParams?: Record<string, Record<string, unknown> | null>
-  /** 思考内容回传字段名（Kimi 用 thinking，DeepSeek 用 reasoning_content）。 */
+  /** 思考内容回传字段名（Kimi、DeepSeek 等 OpenAI 兼容端点均为 reasoning_content）。 */
   reasoningHistoryField?: string
   /** 该模型的输出上限字段名，覆盖路由级设置。 */
   maxTokensField?: 'max_tokens' | 'max_completion_tokens'

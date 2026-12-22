@@ -1,0 +1,44 @@
+{
+  "id": "supervisor-wechat",
+  "name": "微信通道（ClawBot）",
+  "version": "0.1.0",
+  "kind": "asset",
+  "runtime": "node",
+  "description": "通过腾讯 iLink 微信 bot 通道推送管家消息并接收用户文字消息转交管家对话；不注册任何工具，对会话 LLM 完全不可见",
+  "entry": "./src/index.ts",
+  "inject": ["paths", "rpc"],
+  "permissions": ["rpc:supervisor-wechat:*"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "appId": {
+        "type": "string",
+        "title": "iLink AppId",
+        "description": "请求头 iLink-App-Id；默认 bot（与腾讯官方插件一致）"
+      },
+      "botType": {
+        "type": "string",
+        "title": "Bot 类型",
+        "description": "扫码登录使用的 bot_type；默认 3（与腾讯官方插件一致）"
+      },
+      "apiBaseUrl": {
+        "type": "string",
+        "title": "登录接口地址",
+        "description": "扫码与轮询使用的 iLink 地址；默认 https://ilinkai.weixin.qq.com"
+      },
+      "messageMaxChars": {
+        "type": "integer",
+        "minimum": 100,
+        "title": "单条消息上限",
+        "description": "超过后截断，避免一条报告撑爆微信消息"
+      },
+      "autoLoginPage": {
+        "type": "boolean",
+        "default": true,
+        "title": "自动打开登录页",
+        "description": "未登录时自动生成并打开本地登录页；关闭后只写文件并记录日志"
+      }
+    }
+  }
+}
