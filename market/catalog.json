@@ -1700,6 +1700,36 @@
           }
         }
       ]
+    },
+    {
+      "id": "crawler",
+      "name": "crawler 采集",
+      "version": "0.1.0",
+      "kind": "mcp",
+      "description": "确定性网页采集管线：YAML 声明式 pipeline，零 LLM 执行，供 CLI Manager 生成配置、CLI Operator 执行采集",
+      "components": [
+        {
+          "type": "mcp",
+          "id": "crawler",
+          "config": {
+            "id": "crawler",
+            "transport": "stdio",
+            "toolPrefix": "",
+            "timeoutMs": 120000,
+            "command": "node",
+            "args": [
+              "${projectRoot}/mcp/crawler/index.mjs"
+            ]
+          }
+        },
+        {
+          "type": "skill",
+          "id": "crawler",
+          "source": {
+            "dir": "skills/crawler"
+          }
+        }
+      ]
     }
   ]
 }

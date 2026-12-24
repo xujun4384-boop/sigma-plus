@@ -1,0 +1,27 @@
+# 淘宝 5090 显卡价格采集管线
+# 确定性执行：导航 → 等待 → 提取，无 LLM
+name: taobao-5090-price
+description: 采集淘宝搜索"5090显卡"结果页的标题、价格、付款人数、店铺名
+
+steps:
+  # 每次独占一个新标签页，不依赖运行前的活动标签页或浏览器现场。
+  - action: new_tab
+
+  - action: navigate
+    url: "https://s.taobao.com/search?q=5090%20%E6%98%BE%E5%8D%A1"
+
+  - action: wait
+    duration: 6000
+
+  - action: extract
+    name: products
+    selector: 'div[class*="doubleCard--"]'
+    multiple: true
+    fields:
+      title: 'div[class*="title--"]'
+      price: 'div[class*="priceInt--"]'
+      sales: 'span[class*="realSales--"]'
+      shop: 'span[class*="shopNameText--"]'
+
+  # 只关闭本管线创建的标签页，不影响用户已有页面。
+  - action: close_tab

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>crawler 端到端测试页</title>
+  <style>
+    body { font-family: sans-serif; margin: 40px; }
+    .toolbar button { padding: 8px 16px; margin-right: 8px; }
+    .item { border: 1px solid #ccc; border-radius: 6px; padding: 12px; margin: 8px 0; }
+    .item .title { font-weight: bold; margin-bottom: 4px; }
+    .item .detail { display: none; color: #555; margin-top: 6px; }
+    .item.expanded .detail { display: block; }
+  </style>
+</head>
+<body>
+  <h1>crawler 端到端测试页</h1>
+
+  <div class="toolbar">
+    <button id="expand-all">展开全部</button>
+    <button id="collapse-all">收起全部</button>
+  </div>
+
+  <div class="list">
+    <div class="item" data-link="/sat-001">
+      <div class="title">卫星 Alpha-1</div>
+      <div class="desc">轨道高度 550 公里，倾角 97.4°</div>
+      <div class="detail">详细参数：质量 260kg，寿命 5 年，下行频段 S 频段</div>
+    </div>
+    <div class="item" data-link="/sat-002">
+      <div class="title">卫星 Beta-2</div>
+      <div class="desc">轨道高度 750 公里，倾角 98.6°</div>
+      <div class="detail">详细参数：质量 410kg，寿命 7 年，下行频段 X 频段</div>
+    </div>
+    <div class="item" data-link="/sat-003">
+      <div class="title">卫星 Gamma-3</div>
+      <div class="desc">轨道高度 950 公里，倾角 99.2°</div>
+      <div class="detail">详细参数：质量 580kg，寿命 10 年，下行频段 Ka 频段</div>
+    </div>
+  </div>
+
+  <script>
+    document.getElementById('expand-all').addEventListener('click', () => {
+      document.querySelectorAll('.item').forEach((el) => el.classList.add('expanded'));
+    });
+    document.getElementById('collapse-all').addEventListener('click', () => {
+      document.querySelectorAll('.item').forEach((el) => el.classList.remove('expanded'));
+    });
+  </script>
+</body>
+</html>

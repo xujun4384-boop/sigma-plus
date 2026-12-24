@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Sigma Plus Browser Bridge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "让 Sigma Plus 通过本地 WebSocket 操控浏览器：读取页面结构、点击元素、填写表单、截图。",
   "permissions": [
     "activeTab",

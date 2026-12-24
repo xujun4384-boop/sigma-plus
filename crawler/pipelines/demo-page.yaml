@@ -1,0 +1,37 @@
+# 示例管线：端到端测试页的固定操作 + div 提取
+# 用法: crawler run pipelines/demo-page.yaml
+name: demo-page
+description: 打开测试页 → 点击「展开全部」→ 提取 .item 列表（标题/描述/详情/链接）
+
+url: "http://127.0.0.1:8899/demo-page.html"
+
+steps:
+  # 显式确认导航（url 顶层字段已会自动补 navigate，这里展示显式写法）
+  - action: navigate
+    params:
+      url: "http://127.0.0.1:8899/demo-page.html"
+
+  # 导航后等待页面加载 + 内容脚本就绪（否则点击可能挂起）
+  - action: wait
+    params:
+      duration: 800
+
+  # 固定点击操作：CDP 真实鼠标点击「展开全部」（DOM 点击路径在扩展侧会挂起，cdp_click 稳定）
+  - action: cdp_click
+    params:
+      selector: "#expand-all"
+
+  # 等待展开动画/渲染完成
+  - action: wait
+    params:
+      duration: 500
+
+  # 提取：把 .item div 里的元素扒出来
+  - action: extract
+    name: satellites
+    selector: ".item"
+    fields:
+      title: ".title"
+      desc: ".desc"
+      detail: ".detail"
+      link: "@data-link"

@@ -30,7 +30,9 @@ const LAUNCH_WAIT_MS = Number(process.env.NETWORK_BRIDGE_LAUNCH_WAIT_MS || 12000
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const STATE_FILE = process.env.NETWORK_BRIDGE_STATE_FILE
   || path.join(PROJECT_ROOT, '.sigma-plus', 'network-bridge.json')
-const MAX_TEXT_CHARS = 120000
+const MAX_TEXT_CHARS = 12000
+const COMPACT_TEXT_CHARS = 6000
+const COMPACT_DATA_KEYS = ['tabId', 'url', 'title', 'navigated', 'typed', 'keypressed', 'clicked', 'waited', 'closed', 'count', 'text_preview', 'element_count', 'elements', 'note']
 const SNAPSHOT_ACTIONS = new Set([
   'snapshot',
   'ax_snapshot',
@@ -47,6 +49,8 @@ let pending = new Map()
 let counter = 0
 let lastKnownBrowser = ''
 let browserEnsureTask = null
+// 控制客户端（/ws/control）：crawler 等确定性程序连入，命令被转发给扩展执行。
+const controlClients = new Set()
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -276,6 +280,44 @@ void readStateFile().then((state) => {
 const wss = new WebSocketServer({ host: HOST, port: PORT })
 wss.on('connection', (ws, request) => {
   const path = (request.url || '').split('?')[0]
+  if (path === '/ws/control') {
+    // 确定性控制客户端（crawler 等）：命令转发给扩展，结果原样回传。
+    controlClients.add(ws)
+    ws.on('message', (raw) => {
+      let message
+      try {
+        message = JSON.parse(String(raw))
+      } catch {
+        return
+      }
+      if (!message || typeof message !== 'object') return
+      if (typeof message.id !== 'string') return
+      if (message.action === 'ping') {
+        try {
+          ws.send(JSON.stringify({ id: message.id, success: true, data: { pong: true, ...status() } }))
+        } catch {
+          // 控制客户端可能已经断开。
+        }
+        return
+      }
+      if (typeof message.action !== 'string' || message.action === '') {
+        try {
+          ws.send(JSON.stringify({ id: message.id, success: false, error: '命令缺少 action' }))
+        } catch {
+          // 忽略。
+        }
+        return
+      }
+      relayToExtension(message.action, message.params, ws, message.id)
+    })
+    ws.on('close', () => {
+      controlClients.delete(ws)
+    })
+    ws.on('error', () => {
+      controlClients.delete(ws)
+    })
+    return
+  }
   if (path !== '/ws/browser') {
     try {
       ws.close(4004, 'unknown path')
@@ -372,6 +414,58 @@ function sendCommand(action, params, timeoutMs = TIMEOUT_MS) {
   })
 }
 
+/**
+ * 把控制客户端（/ws/control）的命令转发给扩展，并把结果原样回传给该客户端。
+ * 失败、超时、扩展断开都会以 { id, success: false, error } 回传，不抛异常，
+ * 保证确定性客户端可以按状态码判断执行结果。
+ */
+function relayToExtension(action, params, ctrlWs, ctrlMsgId, timeoutMs = TIMEOUT_MS) {
+  let cmdId
+  let timer
+  const reply = (payload) => {
+    try {
+      ctrlWs.send(JSON.stringify({ id: ctrlMsgId, ...payload }))
+    } catch {
+      // 控制客户端可能已经断开。
+    }
+  }
+  try {
+    ensureReady()
+  } catch (error) {
+    reply({ success: false, error: error instanceof Error ? error.message : String(error) })
+    return
+  }
+  cmdId = `cmd-${++counter}`
+  timer = setTimeout(() => {
+    if (!pending.has(cmdId)) return
+    pending.delete(cmdId)
+    reply({ success: false, error: `浏览器操作超时 (${timeoutMs}ms): ${action}` })
+  }, timeoutMs)
+  pending.set(cmdId, {
+    resolve: (message) => {
+      clearTimeout(timer)
+      pending.delete(cmdId)
+      const success = Boolean(message?.success)
+      reply(success
+        ? { success: true, data: message?.data ?? message }
+        : { success: false, error: message?.error || '浏览器操作失败' })
+    },
+    reject: (error) => {
+      clearTimeout(timer)
+      pending.delete(cmdId)
+      reply({ success: false, error: error instanceof Error ? error.message : String(error) })
+    },
+    timer,
+  })
+  try {
+    socket.send(JSON.stringify({ id: cmdId, action, params: params || {} }))
+  } catch (error) {
+    clearTimeout(timer)
+    pending.delete(cmdId)
+    reply({ success: false, error: `向扩展发送命令失败: ${error instanceof Error ? error.message : String(error)}` })
+  }
+}
+
 /** 参数别名与兼容处理，和 Sigma 副本的 skill 行为保持一致。 */
 function resolveAction(action, params) {
   const next = { ...(params || {}) }
@@ -386,6 +480,11 @@ function resolveAction(action, params) {
   if (resolved === 'fill' || resolved === 'input') {
     resolved = 'fill'
     if (next.value === undefined && next.text !== undefined) next.value = next.text
+  }
+  if (['navigate', 'close_tab', 'get_page_html', 'get_page_title'].includes(resolved) && next.tabId !== undefined) {
+    const tabId = Number(next.tabId)
+    if (!Number.isInteger(tabId)) throw new Error(`${resolved} 的 tabId 必须是整数`)
+    next.tabId = tabId
   }
   if (['click', 'force_click', 'fill', 'scroll_to', 'hover', 'select'].includes(resolved)) {
     if (next.selector === undefined && next.ref !== undefined) next.selector = next.ref
@@ -417,6 +516,27 @@ function splitImage(value) {
 }
 
 async function executeStep(action, params) {
+  if (action === 'inspect_page') {
+    const response = await sendCommand('snapshot', params || {})
+    if (!response.success) return { action, success: false, error: response.error }
+    const raw = response.data?.data || response.data || {}
+    const limit = Math.max(1, Math.min(Number(params?.limit) || 12, 30))
+    return {
+      action,
+      success: true,
+      data: {
+        title: raw.title,
+        url: raw.url,
+        text_preview: String(raw.text || '').slice(0, 1200),
+        element_count: raw.elements?.length || 0,
+        elements: (raw.elements || []).slice(0, limit).map((el) => ({
+          ref: el.ref, tag: el.tag, selector: el.selector,
+          text: String(el.text || '').slice(0, 100),
+        })),
+        note: '紧凑页面摘要；如需验证选择器，用 crawler YAML extract 小范围试跑，不要拉整页 HTML。',
+      },
+    }
+  }
   if (action === 'analyze_screenshot') {
     const source = params?.source === 'full' ? 'cdp_screenshot' : 'screenshot'
     const shotParams = { ...(params || {}) }
@@ -472,7 +592,7 @@ async function executeStep(action, params) {
   return { action, success: true, data }
 }
 
-async function runActions(actions) {
+async function runActions(actions, { responseMode = 'full' } = {}) {
   let info = status()
   if (info.error) throw new Error(info.error)
   if (!info.extension_connected && AUTO_LAUNCH) {
@@ -526,7 +646,7 @@ async function runActions(actions) {
   const hasSnapshot = actions.some((step) => (
     typeof step === 'object' && step !== null && SNAPSHOT_ACTIONS.has(step.action)
   ))
-  if (!hasSnapshot) {
+  if (!hasSnapshot && responseMode !== 'compact') {
     try {
       const auto = await executeStep('snapshot', {})
       results.push({ index: results.length, auto: true, ...auto })
@@ -546,9 +666,17 @@ async function runActions(actions) {
         : {}),
     })),
   }
+  if (responseMode === 'compact') {
+    for (const item of summary.results) {
+      if (item.data && typeof item.data === 'object') {
+        item.data = Object.fromEntries(Object.entries(item.data).filter(([key]) => COMPACT_DATA_KEYS.includes(key)))
+      }
+    }
+  }
   let text = JSON.stringify(summary, null, 2)
-  if (text.length > MAX_TEXT_CHARS) {
-    text = `${text.slice(0, MAX_TEXT_CHARS)}\n…（结果过长已截断，请用更小的批次或只看关键字段）`
+  const limit = responseMode === 'compact' ? COMPACT_TEXT_CHARS : MAX_TEXT_CHARS
+  if (text.length > limit) {
+    text = `${text.slice(0, limit)}\n…（结果过长已截断；请用紧凑模式、局部选择器或减少动作）`
   }
   return { text, images, ok: !stoppedEarly }
 }
@@ -557,7 +685,7 @@ const TOOLS = [
   {
     name: 'network_bridge',
     description: '操控用户真实浏览器。通过 actions 数组逐步骤操作：打开网页、快照、点击、填表、截图、标签页管理等。'
-      + '一次 3-5 步为宜；一步失败即停止剩余步骤，没有快照类操作时会自动补一次 snapshot。'
+      + '一次 3-5 步为宜；一步失败即停止剩余步骤。默认没有快照类操作时自动补 snapshot；制作采集 YAML 时必须传 response_mode=compact，关闭自动快照且不返回 HTML/DOM。'
       + '优先 DOM：先用 snapshot / get_page_text / ax_snapshot 看懂页面，再用 ref / smart_click 操作；'
       + '只有 DOM 看不到、点不上或需要确认视觉效果时才截图（截图像素会消耗大量视觉 token，不要连续截）。'
       + '动态网页/弹窗优先用 snapshot + smart_click 按语义点击，不要手写易变的 CSS 选择器；'
@@ -567,6 +695,11 @@ const TOOLS = [
       required: ['actions'],
       additionalProperties: false,
       properties: {
+        response_mode: {
+          type: 'string',
+          enum: ['full', 'compact'],
+          description: 'compact 用于探索/制作 YAML：不自动 snapshot，动作结果仅保留少量状态字段。默认 full（普通浏览器任务）。',
+        },
         actions: {
           type: 'array',
           description: '浏览器操作序列；每步是 {action, ...参数}，例如 [{"action":"navigate","url":"https://example.com"},{"action":"snapshot"}]',
@@ -633,7 +766,7 @@ async function handle(message) {
         return
       }
       if (name === 'network_bridge') {
-        const outcome = await runActions(args.actions)
+        const outcome = await runActions(args.actions, { responseMode: args.response_mode || 'full' })
         const content = [{ type: 'text', text: outcome.text }]
         for (const image of outcome.images) {
           content.push({ type: 'image', data: image.data, mimeType: image.mimeType })
@@ -687,6 +820,15 @@ function shutdown() {
     entry.reject(new Error('桥接服务已退出'))
     pending.delete(id)
   }
+  for (const ctrlWs of controlClients) {
+    try {
+      ctrlWs.send(JSON.stringify({ success: false, error: '桥接服务已退出' }))
+      ctrlWs.close()
+    } catch {
+      // 控制客户端可能已经断开。
+    }
+  }
+  controlClients.clear()
   try {
     socket?.close()
   } catch {

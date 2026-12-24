@@ -1,0 +1,19 @@
+{
+  "name": "sigma-crawler",
+  "version": "0.1.0",
+  "description": "确定性网页采集管线：基于 networkbridge /ws/control 端点，YAML 声明式 pipeline，零 LLM 介入，供 Sigma Plus 封装 CLI 服务",
+  "type": "module",
+  "bin": {
+    "crawler": "src/cli.mjs"
+  },
+  "main": "src/pipeline.mjs",
+  "scripts": {
+    "crawler": "node src/cli.mjs"
+  },
+  "dependencies": {
+    "yaml": "2.5.0"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

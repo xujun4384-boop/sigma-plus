@@ -1,0 +1,29 @@
+# 淘宝订单管线：提取已买到的宝贝列表（当前账号全部可见订单）
+# 流程：打开淘宝订单页 → 等待加载 → 提取订单列表
+name: taobao-orders
+description: 打开淘宝已买到的宝贝页面，提取最近订单列表（订单号、时间、状态、商品、价格）
+
+url: "https://buyertrade.taobao.com/trade/itemlist/list_bought_items.htm"
+
+steps:
+  # 注意：若当前在 NTP 新标签页，需先用 new_tab 创建新标签页再导航
+  - action: navigate
+    params:
+      url: "https://buyertrade.taobao.com/trade/itemlist/list_bought_items.htm"
+
+  # 等待页面加载 + 异步订单列表渲染（实测 5s 可加载出 7 个订单）
+  - action: wait
+    params:
+      duration: 5000
+
+  # 提取订单列表：按订单容器聚合，每个容器内提取该订单的信息
+  - action: extract
+    name: orders
+    selector: "[id^=\"shopOrderContainer_\"]"
+    fields:
+      order_id: "@id"
+      time: "[class*=\"shopInfoOrderTime\"]"
+      status: "[class*=\"shopInfoStatus\"]"
+      item: "[class*=\"itemInfo\"]"
+      price: "[class*=\"price\"]"
+      detail_link: "[class*=\"shopInfoOrderDetail\"]"

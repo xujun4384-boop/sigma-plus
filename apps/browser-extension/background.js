@@ -1,6 +1,7 @@
 // Sigma Browser Controller - Background Service Worker
 // 负责通过 WebSocket 与 Sigma 通信，并把命令转发给当前标签页的 Content Script
 
+const SIGMA_DOUYIN_PATCH_VERSION = '1.0.1';
 const DEFAULT_WS_URL = 'ws://127.0.0.1:8765/ws/browser';
 const SITE_MEMORY_KEY = 'sigma_site_memory_v1';
 const SITE_MEMORY_MAX_DOMAINS = 80;
@@ -855,7 +856,53 @@ async function handleGetBookmarks(params = {}) {
 // 命令处理入口（纯浏览器执行器，LLM 回路已迁移到 Python 后端）
 // ═══════════════════════════════════════════════════════════════
 
+// NetworkBridge extension patch: restricted local file selection for Douyin uploads.
+// Licensed under the same terms as the host project. Applies to background.js only.
+async function handleSetFileInput(params = {}) {
+  const selector = typeof params.selector === 'string' ? params.selector : 'input[type="file"]';
+  const files = Array.isArray(params.files) ? params.files.filter(x => typeof x === 'string' && x.trim()) : [];
+  if (!files.length || files.length > 1) throw new Error('set_file_input 需要且只允许一个本地视频绝对路径');
+  if (!/^[a-zA-Z]:[\\/][^<>:"|?*\r\n]+$/.test(files[0])) throw new Error('只允许 Windows 本地绝对文件路径');
+  if (selector !== 'input[type="file"]') throw new Error('set_file_input 仅支持 input[type="file"]');
+  const tab = await getTargetTab(params);
+  if (!/^https:\/\/creator\.douyin\.com\/creator-micro\/(?:content\/upload|content\/post\/video)(?:[/?#]|$)/.test(tab.url || '')) {
+    throw new Error('set_file_input 仅允许抖音创作者中心的视频上传页');
+  }
+  const target = await getCdpObjectIdForTarget(tab.id, { selector });
+  const inspected = await sendCdp(tab.id, 'Runtime.callFunctionOn', {
+    objectId: target.objectId,
+    functionDeclaration: `function() { return { tag: this.tagName, type: this.type, accept: this.accept, disabled: this.disabled }; }`,
+    returnByValue: true,
+  });
+  if (inspected.exceptionDetails) throw new Error(inspected.exceptionDetails.text || '文件控件读取失败');
+  const input = inspected.result?.value;
+  if (input?.tag !== 'INPUT' || input?.type !== 'file') throw new Error('目标不是文件输入控件');
+  if (input.disabled) throw new Error('文件输入控件已禁用');
+  await sendCdp(tab.id, 'DOM.setFileInputFiles', { objectId: target.objectId, files });
+  const verified = await sendCdp(tab.id, 'Runtime.callFunctionOn', {
+    objectId: target.objectId,
+    functionDeclaration: `function() { return { count: this.files?.length || 0, name: this.files?.[0]?.name || '', size: this.files?.[0]?.size || 0 }; }`,
+    returnByValue: true,
+  });
+  if (verified.exceptionDetails || verified.result?.value?.count !== 1) throw new Error('文件控件未能核验所选文件');
+  return { success: true, data: { selected: true, file: verified.result.value, tabId: tab.id, url: tab.url, accept: input.accept || '' } };
+}
+
+async function handleGetFormControls(params = {}) {
+  const tab = await getTargetTab(params);
+  if (!/^https:\/\/creator\.douyin\.com\/creator-micro\/content\/post\/video(?:[/?#]|$)/.test(tab.url || '')) throw new Error('当前不是抖音视频发布表单，get_form_controls 仅在已上传后使用');
+  const result = await sendCdp(tab.id, 'Runtime.evaluate', {
+    expression: `JSON.stringify((() => { const label = (e) => { let n=e; for(let i=0;i<4&&n;i++,n=n.parentElement){const t=(n.innerText||'').trim();if(t&&t.length<180)return t;} return ''; }; const visible = e => {const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}; return Array.from(document.querySelectorAll('input,textarea,[contenteditable="true"],button,[role="radio"],[role="checkbox"],[role="combobox"]')).filter(e => {const text=(e.innerText||e.value||'')+label(e);return !/全部热点抖音创作小助手|审核通知|查看详情|请输入视频售价|付费视频/.test(text) && (visible(e)||e.type==='file');}).map((e,i)=>({index:i,tag:e.tagName,type:e.type||'',value:(e.value||'').slice(0,1000),text:(e.innerText||'').slice(0,160),placeholder:e.getAttribute('placeholder')||'',role:e.getAttribute('role')||'',checked:typeof e.checked==='boolean'?e.checked:undefined,ariaChecked:e.getAttribute('aria-checked'),disabled:!!e.disabled,accept:e.accept||'',context:label(e)})); })())`,
+    returnByValue: true,
+  });
+  if (result.exceptionDetails || typeof result.result?.value !== 'string') throw new Error('表单控件读取失败');
+  return { success: true, data: { url: tab.url, controls: JSON.parse(result.result.value) } };
+}
+
 async function handleCommand(msg) {
+  if (msg.action === 'set_file_input') return await handleSetFileInput(msg.params || {});
+  if (msg.action === 'get_form_controls') return await handleGetFormControls(msg.params || {});
+  if (msg.action === 'douyin_patch_status') return { success: true, data: { version: SIGMA_DOUYIN_PATCH_VERSION } };
   const { action, params = {}, id } = msg;
   const cmdId = id || 'no-id';
   console.log(`[handleCommand] 收到命令 id=${cmdId}, action=${action}, params_keys=${Object.keys(params || {})}`);
@@ -970,6 +1017,9 @@ async function handleCommand(msg) {
     if (action === 'cdp_keypress') {
       return await handleCdpKeypress(params);
     }
+
+    if (action === 'set_file_input') return await handleSetFileInput(params);
+    if (action === 'get_form_controls') return await handleGetFormControls(params);
 
     // 默认：把命令发给当前激活标签页的 Content Script 执行
     const tabId = params.tabId || (await getActiveTabId());

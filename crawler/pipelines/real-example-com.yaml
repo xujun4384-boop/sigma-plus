@@ -1,0 +1,28 @@
+# 真实公网网页实测：读取 example.com
+name: real-example-com
+description: 打开公网真实站点 example.com，提取正文段落与链接
+
+url: "https://example.com/"
+
+steps:
+  - action: navigate
+    params:
+      url: "https://example.com/"
+
+  # 真实公网页面加载需要更久，等待充分渲染
+  - action: wait
+    params:
+      duration: 1500
+
+  - action: extract
+    name: paragraphs
+    selector: "p"
+    fields:
+      text: "$text"
+
+  - action: extract
+    name: links
+    selector: "a"
+    fields:
+      text: "$text"
+      href: "@href"

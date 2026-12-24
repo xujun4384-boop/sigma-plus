@@ -1,0 +1,58 @@
+# 百度天气实战管线（固定流程，零 LLM）
+# 流程：打开百度 → 输入「上海今天的天气」→ Enter 提交 → 提取天气卡片
+name: baidu-weather
+description: 百度搜索上海今天的天气，从结果页天气卡片提取结构化数据
+
+url: "https://www.baidu.com/"
+
+steps:
+  - action: navigate
+    params:
+      url: "https://www.baidu.com/"
+
+  # 等待首页渲染、内容脚本就绪
+  - action: wait
+    params:
+      duration: 1500
+
+  # 固定输入搜索词（CDP 真实输入）
+  - action: cdp_type
+    params:
+      selector: "#kw"
+      text: "上海今天的天气"
+
+  # Enter 提交搜索（比点击按钮更稳，规避 box model 问题）
+  - action: cdp_keypress
+    params:
+      key: "Enter"
+      selector: "#kw"
+
+  # 等待结果页加载（含天气卡片渲染）
+  - action: wait
+    params:
+      duration: 2500
+
+  # 提取天气卡片（百度类名带随机后缀，用子串选择器稳定匹配）
+  - action: extract
+    name: location
+    selector: "[class*=\"loc_\"]"
+    fields:
+      location: "$text"
+
+  - action: extract
+    name: current_temp
+    selector: "[class*=\"weather-main-temp\"]"
+    fields:
+      temp: "$text"
+
+  - action: extract
+    name: overview
+    selector: "[class*=\"weather-main-right\"]"
+    fields:
+      text: "$text"
+
+  - action: extract
+    name: wind
+    selector: "[class*=\"wind_\"]"
+    fields:
+      wind: "$text"
