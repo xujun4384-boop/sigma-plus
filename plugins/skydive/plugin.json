@@ -1,0 +1,50 @@
+{
+  "id": "skydive",
+  "name": "Skydive 实时桌面助手",
+  "version": "0.1.0",
+  "kind": "asset",
+  "runtime": "node",
+  "description": "托管 MiniSkydive 运行时（语音+视觉实时桌面代理），复用 Sigma 已配置的视觉模型与凭据",
+  "entry": "./src/index.ts",
+  "inject": ["paths", "configs", "credentials", "rpc"],
+  "permissions": ["service:credentials", "rpc:skydive:*"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {
+        "type": "boolean",
+        "default": true,
+        "title": "启用 Skydive"
+      },
+      "installDir": {
+        "type": "string",
+        "title": "MiniSkydive 安装目录",
+        "description": "留空自动探测常见安装位置（例如 %LOCALAPPDATA%\\Programs\\MiniSkydive，或环境变量 MINISKYDIVE_HOME）"
+      },
+      "port": {
+        "type": "integer",
+        "minimum": 1024,
+        "maximum": 65535,
+        "default": 8790,
+        "title": "本地服务端口",
+        "description": "MiniSkydive 后台引擎监听的本机端口（仅 127.0.0.1）"
+      },
+      "audioDevice": {
+        "type": "string",
+        "title": "麦克风输入设备",
+        "description": "留空使用系统默认输入设备；也可填设备索引或名称（在 Skydive 控制页可直接选择）"
+      },
+      "model": {
+        "type": "object",
+        "title": "默认识别模型",
+        "description": "使用 Sigma「模型」页中已配置的 provider/model 与凭据",
+        "properties": {
+          "provider": { "type": "string" },
+          "model": { "type": "string" },
+          "reasoning": { "type": "string" }
+        }
+      }
+    }
+  }
+}

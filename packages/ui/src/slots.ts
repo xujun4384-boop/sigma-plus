@@ -164,6 +164,10 @@ export interface UiWindowControl {
   close(): Promise<void>
   isMaximized(): Promise<boolean>
   onMaximizeChange(listener: (maximized: boolean) => void): UiCleanup
+  /** 把主窗口隐藏到系统托盘（不退出应用）；桌面宿主未提供时为空。 */
+  hideToTray?(): Promise<void>
+  /** 从系统托盘恢复主窗口。 */
+  showFromTray?(): Promise<void>
 }
 
 /** 模型能力摘要：UI 用它做选择器与上下文提示。 */

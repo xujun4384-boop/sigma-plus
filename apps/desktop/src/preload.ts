@@ -280,6 +280,8 @@ contextBridge.exposeInMainWorld('sigma', {
     toggleMaximize: () => ipcRenderer.invoke('sigma:window:toggle-maximize'),
     close: () => ipcRenderer.invoke('sigma:window:close'),
     isMaximized: () => ipcRenderer.invoke('sigma:window:is-maximized'),
+    hideToTray: () => ipcRenderer.invoke('sigma:window:hide-to-tray'),
+    showFromTray: () => ipcRenderer.invoke('sigma:window:show-from-tray'),
     onMaximizeChange: (listener: (maximized: boolean) => void) => {
       const handler = (_event: unknown, value: unknown): void => listener(Boolean(value))
       ipcRenderer.on('sigma:window:maximized', handler)

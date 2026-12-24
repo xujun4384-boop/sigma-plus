@@ -29,10 +29,6 @@
       "path": "plugins/ui-terminal"
     },
     {
-      "id": "ui-plugin-panels",
-      "path": "plugins/ui-plugin-panels"
-    },
-    {
       "id": "ui-window-controls",
       "path": "plugins/ui-window-controls"
     },
@@ -127,6 +123,10 @@
     {
       "id": "ui-supervisor",
       "path": "plugins/ui-supervisor"
+    },
+    {
+      "id": "ui-skydive",
+      "path": "plugins/ui-skydive"
     }
   ]
 }

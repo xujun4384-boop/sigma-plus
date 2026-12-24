@@ -1,0 +1,20 @@
+{
+  "id": "ui-skydive",
+  "name": "Skydive 桌面助手",
+  "version": "0.1.0",
+  "kind": "ui",
+  "runtime": "browser",
+  "description": "顶栏右侧「Skydive」入口与 Skydive 模式控制页：检测 MiniSkydive 环境、选择模型、进入/退出实时桌面助手模式",
+  "entry": "./src/index.ts",
+  "permissions": [
+    "rpc:skydive:status",
+    "rpc:skydive:checkEnv",
+    "rpc:skydive:start",
+    "rpc:skydive:stop",
+    "rpc:skydive:enterMode",
+    "rpc:skydive:leaveMode",
+    "rpc:skydive:setModel",
+    "rpc:skydive:listAudioDevices",
+    "rpc:skydive:setAudioDevice"
+  ]
+}

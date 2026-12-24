@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, protocol, shell, Tray } from 'electron'
 import type { NativeImage } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import { existsSync } from 'node:fs'
@@ -183,6 +183,42 @@ let notifyOff: { dispose(): void } | undefined
 /** 全局模型选择变化（桌面或手机/平板任一端修改）；内核重建时整体替换。 */
 let llmSelectionOff: { dispose(): void } | undefined
 let mainWindow: BrowserWindow | null = null
+/** 系统托盘：Skydive 模式把主窗口收起来后，靠它恢复窗口。 */
+let tray: Tray | null = null
+
+function ensureTray(): void {
+  if (tray) return
+  try {
+    const image = nativeImage.createFromPath(appIcon)
+    tray = new Tray(image.isEmpty() ? appIcon : image.resize({ width: 16, height: 16 }))
+  } catch {
+    // 图标缺失时不阻塞隐藏窗口。
+    return
+  }
+  tray.setToolTip('Sigma Plus')
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '显示 Sigma', click: () => restoreMainWindowFromTray() },
+    { type: 'separator' },
+    { label: '退出 Sigma', click: () => app.quit() },
+  ]))
+  tray.on('click', () => restoreMainWindowFromTray())
+  tray.on('double-click', () => restoreMainWindowFromTray())
+}
+
+function restoreMainWindowFromTray(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.setSkipTaskbar(false)
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function hideMainWindowToTray(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  ensureTray()
+  mainWindow.setSkipTaskbar(true)
+  mainWindow.hide()
+}
 /** 启动动画窗口：正式启动时盖在主界面前面，播完交叉淡出。 */
 let splashWindow: BrowserWindow | null = null
 /** 启动动画至少完整播一遍（HTML 里停在 4.55s）。 */
@@ -698,6 +734,14 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('sigma:window:is-maximized', () => mainWindow?.isMaximized() ?? false)
+
+  ipcMain.handle('sigma:window:hide-to-tray', () => {
+    hideMainWindowToTray()
+  })
+
+  ipcMain.handle('sigma:window:show-from-tray', () => {
+    restoreMainWindowFromTray()
+  })
 
   // 工作区：用户打开的「目标文件夹」。所有文件操作与新建会话都以它为根。
   ipcMain.handle('sigma:workspace:get', () => ({ path: workspaceRoot }))
@@ -2680,5 +2724,9 @@ app.on('before-quit', () => {
   terminalOff = undefined
   llmSelectionOff?.dispose()
   llmSelectionOff = undefined
+  if (tray) {
+    tray.destroy()
+    tray = null
+  }
   void kernel?.dispose()
 })

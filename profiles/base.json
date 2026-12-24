@@ -12,9 +12,18 @@
                 "name": "todo_write",
                 "arguments": {
                   "todos": [
-                    { "content": "搭好内核骨架", "status": "completed" },
-                    { "content": "接入首个工具插件", "status": "in_progress" },
-                    { "content": "验证会话日志落盘", "status": "pending" }
+                    {
+                      "content": "搭好内核骨架",
+                      "status": "completed"
+                    },
+                    {
+                      "content": "接入首个工具插件",
+                      "status": "in_progress"
+                    },
+                    {
+                      "content": "验证会话日志落盘",
+                      "status": "pending"
+                    }
                   ]
                 }
               }
@@ -192,6 +201,18 @@
           "provider": "kimi-code",
           "model": "k3.1-pro",
           "reasoning": "low"
+        }
+      }
+    },
+    {
+      "id": "skydive",
+      "path": "plugins/skydive",
+      "config": {
+        "enabled": true,
+        "port": 8790,
+        "model": {
+          "provider": "deepseek",
+          "model": "deepseek-flash"
         }
       }
     }
