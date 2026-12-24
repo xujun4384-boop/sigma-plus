@@ -114,6 +114,22 @@ class Prefs(context: Context) {
     /** 厂商和模型 id 不参与业务解析，只编码成稳定的本机键名。 */
     private fun String.encodeForPrefKey(): String = java.net.URLEncoder.encode(this, Charsets.UTF_8.name())
 
+    /** 当前电脑最近更改过的目标文件夹，最新的排在前面。 */
+    fun recentWorkspacePaths(): List<String> {
+        val hostId = activeHost?.hostId ?: return emptyList()
+        return decodeStrings(prefs.getString(KEY_WORKSPACE_RECENT_PREFIX + hostId, null))
+    }
+
+    /** 记住一次目标文件夹选择；同一路径去重后移到最前，最多保留最近几条。 */
+    fun rememberWorkspacePath(path: String) {
+        val hostId = activeHost?.hostId ?: return
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return
+        val next = (listOf(trimmed) + recentWorkspacePaths().filterNot { it == trimmed })
+            .take(MAX_RECENT_WORKSPACE_PATHS)
+        prefs.edit().putString(KEY_WORKSPACE_RECENT_PREFIX + hostId, json.encodeToString(next)).apply()
+    }
+
     /** 新增或更新一台电脑，并把它设为当前电脑。 */
     fun saveHost(host: PairedHost) {
         val list = hosts.toMutableList()
@@ -170,6 +186,11 @@ class Prefs(context: Context) {
         return runCatching { json.decodeFromString<List<PairedHost>>(raw) }.getOrDefault(emptyList())
     }
 
+    private fun decodeStrings(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
     /** 旧版本只有一份配对：迁移成列表里的第一台，旧键随后删除。 */
     private fun migrateLegacyPairing() {
         if (prefs.getString(KEY_HOSTS, null) != null) return
@@ -210,6 +231,8 @@ class Prefs(context: Context) {
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_LAST_MODE = "last_run_mode"
         const val KEY_REASONING_PREFIX = "reasoning_by_model/"
+        const val KEY_WORKSPACE_RECENT_PREFIX = "workspace_recent/"
+        const val MAX_RECENT_WORKSPACE_PATHS = 6
 
         // 旧版单配对键：迁移后不再写入。
         const val KEY_RELAY_URL = "relay_url"

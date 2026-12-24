@@ -321,6 +321,8 @@ data class ChatState(
     val loadingOlder: Boolean = false,
     /** 已加载窗口里最早那条事件的 seq，作为下一次向上翻页的游标。 */
     val oldestSeq: Long = 0,
+    /** 会话现场所属的工作区根目录：切换工作区后旧现场不能混进新工作区的列表。 */
+    val workspaceRoot: String? = null,
 )
 
 /** assistant 消息的内容块：文本后面还有 toolCall 的，是过程旁白而不是最终回答。 */

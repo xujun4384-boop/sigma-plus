@@ -73,6 +73,10 @@ class RemoteRepository(
     private val _workspaceLoading = MutableStateFlow(false)
     val workspaceLoading: StateFlow<Boolean> = _workspaceLoading.asStateFlow()
 
+    /** 当前电脑最近更改过的目标文件夹，供移动端快速切换。 */
+    private val _recentWorkspacePaths = MutableStateFlow(prefs.recentWorkspacePaths())
+    val recentWorkspacePaths: StateFlow<List<String>> = _recentWorkspacePaths.asStateFlow()
+
     /** 设置页快照：技能 / MCP / 内核工具，按需从电脑端拉取。 */
     private val _settings = MutableStateFlow<SettingsSnapshot?>(null)
     val settings: StateFlow<SettingsSnapshot?> = _settings.asStateFlow()
@@ -244,6 +248,7 @@ class RemoteRepository(
     private fun refreshHosts() {
         _hosts.value = prefs.hosts
         _activeHostId.value = prefs.activeHost?.hostId
+        _recentWorkspacePaths.value = prefs.recentWorkspacePaths()
     }
 
     /** 连接成功后用宿主自报的名字刷新列表，并记下最后连接时间。 */
@@ -277,6 +282,8 @@ class RemoteRepository(
         _selectedModel.value = null
         _runSettings.value = RunSettings(mode = prefs.lastMode)
         _sessions.value = emptyList()
+        sessionsRefreshSeq += 1
+        _sessionsLoading.value = false
         _chats.value = emptyMap()
         _boundKey.value = null
         _workspace.value = null
@@ -299,7 +306,7 @@ class RemoteRepository(
         openRevision += 1
         prefs.lastSessionId = null
         val key = "draft:${UUID.randomUUID()}"
-        _chats.update { it + (key to ChatState()) }
+        _chats.update { it + (key to ChatState(workspaceRoot = _workspace.value?.root)) }
         _boundKey.value = key
     }
 
@@ -596,8 +603,12 @@ class RemoteRepository(
         )
     }
 
-    suspend fun refreshSessions() {
-        if (_sessionsLoading.value) return
+    /** 会话列表请求序号：工作区切换时强制重拉，晚到的旧响应不能覆盖新工作区。 */
+    private var sessionsRefreshSeq = 0L
+
+    suspend fun refreshSessions(force: Boolean = false) {
+        if (_sessionsLoading.value && !force) return
+        val seq = ++sessionsRefreshSeq
         _sessionsLoading.value = true
         try {
             val result = client.rpc(
@@ -607,6 +618,7 @@ class RemoteRepository(
                     put("offset", 0)
                 },
             )
+            if (seq != sessionsRefreshSeq) return
             val items = (result as? JsonObject)?.arr("items") ?: JsonArray(emptyList())
             val parsed = items.mapNotNull { parseSession(it as? JsonObject ?: return@mapNotNull null) }
             _sessions.value = withLocalSessions(parsed)
@@ -615,21 +627,26 @@ class RemoteRepository(
                 .joinToString(",") { "${it.id.take(8)}:${it.unreadCount}" }.ifEmpty { "0" })
             refreshActiveRuns()
         } catch (error: Exception) {
-            _error.value = error.message ?: "读取会话失败"
+            if (seq == sessionsRefreshSeq) _error.value = error.message ?: "读取会话失败"
         } finally {
-            _sessionsLoading.value = false
+            if (seq == sessionsRefreshSeq) _sessionsLoading.value = false
         }
     }
 
     /**
      * 手机自己开着现场的会话永远留在列表里：宿主列表慢一拍、或按工作区过滤时，
      * 正在跑的任务也不能从眼前消失。本地补的条目排在前面。
+     * 但换到另一个工作区后，旧工作区留下的现场不能再补进新工作区的列表。
      */
     private fun withLocalSessions(remote: List<SessionSummary>): List<SessionSummary> {
+        val currentRoot = _workspace.value?.root
         val known = remote.mapTo(mutableSetOf()) { it.id }
         val local = _chats.value.values.mapNotNull { chat ->
             val id = chat.sessionId ?: return@mapNotNull null
             if (id in known || isDeleted(id)) return@mapNotNull null
+            if (currentRoot != null && chat.workspaceRoot != null && chat.workspaceRoot != currentRoot) {
+                return@mapNotNull null
+            }
             val last = chat.turns.lastOrNull()
             if (!chat.running && last == null) return@mapNotNull null
             SessionSummary(
@@ -695,7 +712,7 @@ class RemoteRepository(
             return
         }
         val key = id
-        _chats.update { it + (key to ChatState(sessionId = id, loading = true)) }
+        _chats.update { it + (key to ChatState(sessionId = id, loading = true, workspaceRoot = _workspace.value?.root)) }
         _boundKey.value = key
         readInto(key, id, revision)
         pruneChats()
@@ -774,6 +791,7 @@ class RemoteRepository(
                             sessionId = id,
                             loading = false,
                             error = error.message ?: "读取会话失败",
+                            workspaceRoot = current?.workspaceRoot ?: _workspace.value?.root,
                         )
                         )
                 }
@@ -789,13 +807,18 @@ class RemoteRepository(
         }
         _chats.update { chats ->
             val current = chats[key]
+            val restoredTagged = if (restored.workspaceRoot == null) {
+                restored.copy(workspaceRoot = current?.workspaceRoot ?: _workspace.value?.root)
+            } else {
+                restored
+            }
             val merged = when {
-                current == null -> restored
+                current == null -> restoredTagged
                 current.running -> current.copy(
                     title = if (restored.title.isNotBlank()) restored.title else current.title,
                     lastSeq = maxOf(current.lastSeq, restored.lastSeq),
                 )
-                run != null -> restored.copy(
+                run != null -> restoredTagged.copy(
                     running = true,
                     runId = run.runId,
                     streamingText = run.streamingText,
@@ -806,12 +829,12 @@ class RemoteRepository(
                 current.turns.size > restored.turns.size -> {
                     val extra = current.turns.size - restored.turns.size
                     val prefix = current.turns.take(extra)
-                    restored.copy(
+                    restoredTagged.copy(
                         turns = prefix + restored.turns,
                         lastSeq = maxOf(current.lastSeq, restored.lastSeq),
                     )
                 }
-                else -> restored.copy(lastSeq = maxOf(current.lastSeq, restored.lastSeq))
+                else -> restoredTagged.copy(lastSeq = maxOf(current.lastSeq, restored.lastSeq))
             }
             chats + (key to merged)
         }
@@ -931,7 +954,12 @@ class RemoteRepository(
         val info = parseWorkspaceInfo(
             client.rpc(Methods.WORKSPACE_SELECT, buildJsonObject { put("path", path) }) as? JsonObject,
         )
-        if (info != null) applyWorkspace(info)
+        if (info != null) {
+            applyWorkspace(info)
+            prefs.rememberWorkspacePath(info.root.ifBlank { path })
+            _recentWorkspacePaths.value = prefs.recentWorkspacePaths()
+            refreshSessions(force = true)
+        }
     }
 
     suspend fun addWorkspaceExtra(path: String) {
@@ -962,7 +990,12 @@ class RemoteRepository(
     }
 
     private fun applyWorkspace(info: WorkspaceInfo) {
-        if (_workspace.value == info) return
+        val previous = _workspace.value
+        if (previous == info) return
+        // 换目标文件夹后旧工作区的会话不再属于当前工作区，先清列表避免短暂串台。
+        if (previous != null && previous.root != info.root) {
+            _sessions.value = emptyList()
+        }
         _workspace.value = info
         _workspaceVersion.update { it + 1 }
     }
@@ -1102,6 +1135,7 @@ class RemoteRepository(
                     running = chat.running,
                     runId = chat.runId,
                     lastSeq = maxOf(target.lastSeq, chat.lastSeq),
+                    workspaceRoot = target.workspaceRoot ?: chat.workspaceRoot,
                 ) else {
                     target
                 }
@@ -1280,8 +1314,8 @@ class RemoteRepository(
             "workspace/changed" -> {
                 val info = parseWorkspaceInfo(payload) ?: return
                 applyWorkspace(info)
-                // 会话按目录归属，换了工作区列表也要跟着换。
-                scope.launch { refreshSessions() }
+                // 会话按目录归属，换了工作区列表也要跟着换；强制重拉压掉可能还在路上的旧响应。
+                scope.launch { refreshSessions(force = true) }
             }
             "llm/selection" -> {
                 val provider = payload.str("provider") ?: return

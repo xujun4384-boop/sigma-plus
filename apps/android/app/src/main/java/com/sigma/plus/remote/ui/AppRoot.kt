@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -88,6 +89,7 @@ fun AppRoot(initialLink: String? = null) {
     val workspace by vm.workspace.collectAsStateWithLifecycle()
     val workspaceVersion by vm.workspaceVersion.collectAsStateWithLifecycle()
     val workspaceLoading by vm.workspaceLoading.collectAsStateWithLifecycle()
+    val recentWorkspacePaths by vm.recentWorkspacePaths.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val settingsLoading by vm.settingsLoading.collectAsStateWithLifecycle()
     val usage by vm.usage.collectAsStateWithLifecycle()
@@ -182,6 +184,16 @@ fun AppRoot(initialLink: String? = null) {
         return
     }
 
+    // 系统返回（含从屏幕边缘滑动的手势）按应用内层级回退，而不是直接退出程序；
+    // 根页没有上一级，交回系统处理。
+    BackHandler(enabled = screen != Screen.Home) {
+        when (screen) {
+            Screen.Chat -> backToHome()
+            Screen.AddHost -> screen = Screen.Home
+            Screen.Home -> Unit
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -270,6 +282,7 @@ fun AppRoot(initialLink: String? = null) {
                                 version = workspaceVersion,
                                 connection = connection,
                                 loading = workspaceLoading,
+                                recentWorkspacePaths = recentWorkspacePaths,
                                 onRefresh = {
                                     scope.launch { runCatching { vm.refreshWorkspace() } }
                                 },

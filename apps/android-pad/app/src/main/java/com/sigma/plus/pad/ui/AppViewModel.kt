@@ -79,6 +79,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val workspace = repository.workspace
     val workspaceVersion = repository.workspaceVersion
     val workspaceLoading = repository.workspaceLoading
+    val recentWorkspacePaths = repository.recentWorkspacePaths
     val settings = repository.settings
     val settingsLoading = repository.settingsLoading
     val usage = repository.usage

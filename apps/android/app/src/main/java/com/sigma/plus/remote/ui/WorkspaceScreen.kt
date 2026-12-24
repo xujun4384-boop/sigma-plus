@@ -83,6 +83,7 @@ fun WorkspaceScreen(
     version: Int,
     connection: ConnState,
     loading: Boolean,
+    recentWorkspacePaths: List<String>,
     onRefresh: () -> Unit,
     onSelectWorkspace: suspend (String) -> Unit,
     onAddExtra: suspend (String) -> Unit,
@@ -94,6 +95,7 @@ fun WorkspaceScreen(
     var children by remember(version) { mutableStateOf<Map<String, List<FileEntry>>>(emptyMap()) }
     var expanded by remember(version) { mutableStateOf<Set<String>>(emptySet()) }
     var picker by remember { mutableStateOf<PickerMode?>(null) }
+    var recentPicker by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
@@ -243,7 +245,10 @@ fun WorkspaceScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { picker = PickerMode.Select }, enabled = !busy) {
+                    Button(
+                        onClick = { recentPicker = true },
+                        enabled = !busy,
+                    ) {
                         Text("更换目标文件夹")
                     }
                     AssistChip(
@@ -341,6 +346,106 @@ fun WorkspaceScreen(
                 }
             },
         )
+    }
+
+    if (recentPicker) {
+        RecentWorkspaceSheet(
+            paths = recentWorkspacePaths,
+            currentRoot = workspace?.root.orEmpty(),
+            onDismiss = { recentPicker = false },
+            onPick = { path ->
+                recentPicker = false
+                perform { onSelectWorkspace(path) }
+            },
+            onBrowse = {
+                recentPicker = false
+                picker = PickerMode.Select
+            },
+        )
+    }
+}
+
+/** 更换目标文件夹的快捷入口：先列出最近选过的文件夹，不在其中再进入完整目录浏览。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RecentWorkspaceSheet(
+    paths: List<String>,
+    currentRoot: String,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit,
+    onBrowse: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+        ) {
+            Text("更换目标文件夹", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (paths.isEmpty()) "还没有最近使用的文件夹，可手动浏览选择" else "最近使用过的文件夹",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (paths.isNotEmpty()) {
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                    items(paths, key = { it }) { path ->
+                        val current = path == currentRoot
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onPick(path) }
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = WorkspaceInfo.nameOf(path),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (current) "当前 · $path" else path,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onBrowse)
+                    .padding(vertical = 12.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Outlined.FolderOpen,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("浏览其他文件夹…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            Spacer(Modifier.height(16.dp))
+        }
     }
 }
 
