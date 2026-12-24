@@ -697,6 +697,10 @@ export async function apply(ctx: Context, config: SupervisorConfig): Promise<voi
     if (channels.size === 0) logger.info('管家没有已注册的推送通道，本次总结未发出')
     if (failed.length > 0) {
       recordFailure('channel', `推送失败：${failed.map((item) => `${item.id}: ${item.error}`).join('；')}`)
+    } else if (sent.length > 0) {
+      // 本次所有通道都送达：之前的通道失败已成过去，清掉记录，
+      // 否则前端会一直停在「管家遇到推送问题」（失败记录只由 recordFailure 写入，从无清理）。
+      clearFailure('channel')
     }
     return { sent, failed }
   }

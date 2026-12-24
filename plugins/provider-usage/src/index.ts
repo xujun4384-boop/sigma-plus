@@ -89,14 +89,8 @@ export const Config: JsonSchema = {
           keyRef: 'KIMI_CODE_API_KEY',
           auth: 'bearer',
           meters: [
-            { label: '本周', scope: 'usage', limit: 'limit', remaining: 'remaining', resetAt: 'resetTime' },
-            {
-              label: '5 小时',
-              scope: 'limits[0].detail',
-              limit: 'limit',
-              remaining: 'remaining',
-              resetAt: 'resetTime',
-            },
+            { label: '月总额度', scope: 'usages.limit_month_total', usedRatio: 'used_ratio', resetAt: 'reset_time' },
+            { label: '5 小时', scope: 'usages.limit_5h', usedRatio: 'used_ratio', resetAt: 'reset_time' },
           ],
         },
         {
@@ -173,6 +167,8 @@ export const Config: JsonSchema = {
                 limit: { type: 'string', title: '上限路径' },
                 remaining: { type: 'string', title: '剩余路径' },
                 remainingPercent: { type: 'string', title: '剩余百分比路径' },
+                usedPercent: { type: 'string', title: '已用百分比路径', description: '取值 0-100' },
+                usedRatio: { type: 'string', title: '已用比例路径', description: '取值 0-1，例如 used_ratio' },
                 resetAt: { type: 'string', title: '重置时间路径' },
                 resetInMs: { type: 'string', title: '距重置毫秒路径' },
               },

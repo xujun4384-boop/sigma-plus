@@ -38,6 +38,10 @@ export interface MeterConfig {
   remaining?: string
   /** 剩余百分比（0-100）；适合只返回百分比的接口 */
   remainingPercent?: string
+  /** 已用百分比（0-100）；适合只返回已用百分比的接口 */
+  usedPercent?: string
+  /** 已用比例（0-1，例如 used_ratio）；适合只返回比例的接口 */
+  usedRatio?: string
   /** 重置时间：ISO 字符串路径，或「多少毫秒后重置」的数字路径 */
   resetAt?: string
   resetInMs?: string
@@ -135,18 +139,26 @@ function meterOf(config: MeterConfig, source: unknown, now: number): UsageMeter 
   const limit = toNumber(readPath(source, config.limit))
   const remaining = toNumber(readPath(source, config.remaining))
   const remainingPercent = toNumber(readPath(source, config.remainingPercent))
+  const usedPercent = toNumber(readPath(source, config.usedPercent))
+  const usedRatio = toNumber(readPath(source, config.usedRatio))
   let used = toNumber(readPath(source, config.used))
   let total = limit
 
   if (used === undefined && total !== undefined && remaining !== undefined) used = total - remaining
 
-  // 计数不可用（没给，或上限为 0）时退回「剩余百分比」：换算成 0-100 的用量刻度。
+  // 计数不可用（没给，或上限为 0）时退回百分比类字段：统一换算成 0-100 的用量刻度。
   // 上限 100 只是刻度假定，标记 percentOnly 让界面不要把它当真实计数展示。
   let percentOnly = false
-  if (remainingPercent !== undefined && (used === undefined || total === undefined || total <= 0)) {
-    total = 100
-    used = 100 - Math.min(100, Math.max(0, remainingPercent))
-    percentOnly = true
+  if (used === undefined || total === undefined || total <= 0) {
+    let percentUsed: number | undefined
+    if (remainingPercent !== undefined) percentUsed = 100 - remainingPercent
+    else if (usedPercent !== undefined) percentUsed = usedPercent
+    else if (usedRatio !== undefined) percentUsed = usedRatio * 100
+    if (percentUsed !== undefined) {
+      total = 100
+      used = Math.min(100, Math.max(0, percentUsed))
+      percentOnly = true
+    }
   }
   if (used === undefined && total === undefined) return undefined
 

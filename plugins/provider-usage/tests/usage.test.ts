@@ -76,6 +76,45 @@ test('百分比类：数组每项各生成一条，标题取字段并拼后缀',
   assert.equal(meters[1]?.used, 60)
 })
 
+test('已用比例 / 已用百分比：换算成 0-100 的 percentOnly 读数', () => {
+  const now = Date.parse('2026-12-23T00:00:00Z')
+  const payload = {
+    usages: {
+      limit_month_total: { used_ratio: 0.1718, reset_time: '2027-01-11T00:00:00Z' },
+      limit_5h: { used_ratio: 0.5, reset_time: '2026-12-23T05:00:00Z' },
+    },
+  }
+  const meters = metersOf([
+    { label: '月总额度', scope: 'usages.limit_month_total', usedRatio: 'used_ratio', resetAt: 'reset_time' },
+    { label: '5 小时', scope: 'usages.limit_5h', usedRatio: 'used_ratio', resetAt: 'reset_time' },
+    { label: '百分比', scope: 'usages.limit_month_total', usedPercent: 'ratio_100', resetAt: 'reset_time' },
+  ], {
+    ...payload,
+    usages: { ...payload.usages, limit_month_total: { ...payload.usages.limit_month_total, ratio_100: 120 } },
+  }, now)
+  assert.equal(meters.length, 3)
+  assert.equal(meters[0]?.label, '月总额度')
+  assert.equal(meters[0]?.limit, 100)
+  assert.ok(Math.abs((meters[0]?.used ?? 0) - 17.18) < 1e-9)
+  assert.equal(meters[0]?.percentOnly, true)
+  assert.equal(meters[0]?.resetAt, '2027-01-11T00:00:00.000Z')
+  assert.equal(meters[1]?.used, 50)
+  assert.equal(meters[1]?.resetAt, '2026-12-23T05:00:00.000Z')
+  // 已用百分比超过 100 时夹到 100
+  assert.equal(meters[2]?.used, 100)
+  assert.equal(meters[2]?.percentOnly, true)
+})
+
+test('同时声明计数与百分比时优先用计数', () => {
+  const meters = metersOf([{
+    scope: 'q',
+    used: 'used',
+    limit: 'total',
+    usedRatio: 'used_ratio',
+  }], { q: { used: 12, total: 40, used_ratio: 0.9 } })
+  assert.deepEqual(meters, [{ label: '用量', kind: 'quota', used: 12, limit: 40 }])
+})
+
 test('同时声明计数与百分比时优先用计数，计数为 0 才退回百分比', () => {
   const config = [{
     items: 'rows',
